@@ -71,6 +71,215 @@ class AnaliseCSharp(unittest.TestCase):
         self.assertFalse([i for i in r['issues'] if i['severity'] == 'alta'])
 
 
+MINIMAL = {
+    'Program.cs': """
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddMediatR(cfg => cfg.RegisterServicesFromAssembly(typeof(Program).Assembly));
+builder.Services.AddScoped<IEstoqueService, EstoqueService>();
+var app = builder.Build();
+const string Base = "/api";
+app.MapGet("/", () => "ok, {tudo}");
+// app.MapGet("/comentada", () => 1);
+var v1 = app.MapGroup($"{Base}/v1").RequireAuthorization();
+v1.MapPedidos();
+var estoque = v1.MapGroup("estoque").WithTags("Estoque");
+estoque.MapGet("/{produtoId:int}", async (int produtoId, int? minimo, Situacao? situacao, IEstoqueService service, CancellationToken ct) =>
+{
+    var saldo = await service.Saldo(produtoId);
+    if (saldo == null) return Results.NotFound();
+    return Results.Ok(saldo);
+}).WithName("ObterSaldo").WithSummary("Saldo de um produto").Produces<SaldoDto>();
+app.MapPost("/login", Entrar).AllowAnonymous();
+app.MapMethods("/ping", new[] { "GET", "POST" }, () => Results.Ok());
+app.Run();
+
+static async Task<Results<Ok<TokenDto>, UnauthorizedHttpResult>> Entrar(LoginDto dados, ISender sender)
+{
+    return TypedResults.Ok(new TokenDto("x"));
+}
+public enum Situacao { Ativo, Inativo }
+public record LoginDto(string Usuario, [property: JsonPropertyName("password")] string Senha);
+public record TokenDto(string Token);
+""",
+    'PedidosEndpoints.cs': """
+namespace Loja.Api;
+public static class PedidosEndpoints
+{
+    public static IEndpointRouteBuilder MapPedidos(this IEndpointRouteBuilder rotas)
+    {
+        var g = rotas.MapGroup("/pedidos");
+        g.MapPost("", async (CriarPedidoCommand comando, IMediator mediator) => Results.Ok(await mediator.Send(comando)));
+        g.MapGet("/{id}", Obter);
+        g.MapDelete("/{id}", (Guid id, ISender sender) => sender.Send(new ExcluirPedido.Command(id)));
+        g.MapPut("/{id}/cancelar", (Guid id, ISender sender) => sender.Send(new CancelarPedido.Command(id)));
+        return rotas;
+    }
+    static async Task<IResult> Obter(Guid id, [FromServices] ISender sender)
+    {
+        var consulta = new ObterPedidoQuery(id);
+        return Results.Ok(await sender.Send(consulta));
+    }
+}
+""",
+    'Pedidos.cs': """
+namespace Loja.Application;
+public record CriarPedidoCommand(Guid ClienteId, List<ItemDto> Itens) : IRequest<Guid>;
+public record ItemDto(int ProdutoId, decimal Quantidade);
+public class CriarPedidoCommandHandler(IPedidoRepository repo, IPublisher bus) : IRequestHandler<CriarPedidoCommand, Guid>
+{
+    public async Task<Guid> Handle(CriarPedidoCommand request, CancellationToken ct)
+    {
+        await repo.Salvar(new Pedido());
+        await bus.Publish(new PedidoCriadoEvent(Guid.NewGuid()), ct);
+        return Guid.NewGuid();
+    }
+}
+public record PedidoCriadoEvent(Guid Id) : INotification;
+public class AvisarCliente : INotificationHandler<PedidoCriadoEvent>
+{
+    public Task Handle(PedidoCriadoEvent e, CancellationToken ct) { return Task.CompletedTask; }
+}
+public class BaixarEstoque : INotificationHandler<PedidoCriadoEvent>
+{
+    public Task Handle(PedidoCriadoEvent e, CancellationToken ct) { return Task.CompletedTask; }
+}
+public record ObterPedidoQuery(Guid Id) : IRequest<Pedido>;
+public class ObterPedidoQueryHandler : IRequestHandler<ObterPedidoQuery, Pedido>
+{
+    private readonly IPedidoRepository _repo;
+    public Task<Pedido> Handle(ObterPedidoQuery request, CancellationToken ct) => _repo.Obter(request.Id);
+}
+public interface IPedidoRepository { }
+public class PedidoRepository : Repositorio<Pedido>, IPedidoRepository
+{
+    public async Task Salvar(Pedido p) { await Gravar(p); }
+    public async Task<Pedido> Obter(Guid id) { return await Ler(id); }
+}
+[Table("pedidos")]
+public class Pedido { public Guid Id { get; set; } }
+""",
+    'ExcluirPedido.cs': """
+public static class ExcluirPedido
+{
+    public record Command(Guid Id) : IRequest;
+    public class Handler : IRequestHandler<Command> { public Task Handle(Command c, CancellationToken ct) { return Excluir(c); } }
+}
+""",
+    'CancelarPedido.cs': """
+public static class CancelarPedido
+{
+    public record Command(Guid Id) : IRequest;
+    public class Handler : IRequestHandler<Command> { public Task Handle(Command c, CancellationToken ct) { return Cancelar(c); } }
+}
+""",
+    'Estoque.cs': """
+public interface IEstoqueService { Task<SaldoDto> Saldo(int id); }
+public class EstoqueService : IEstoqueService
+{
+    public async Task<SaldoDto> Saldo(int id) { return await Consultar("SELECT saldo FROM estoque WHERE id = @id"); }
+}
+public class SaldoDto { public decimal Saldo { get; set; } }
+""",
+}
+
+
+class MinimalApiEMediatR(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        for nome, texto in MINIMAL.items():
+            with open(os.path.join(cls.tmp, nome), 'w', encoding='utf-8') as f:
+                f.write(texto)
+        cls.d = csharp.scan(cls.tmp)
+        cls.rotas = {r['id'].split('#')[0]: r for r in cls.d['routes']}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def classes(self, rota):
+        return [s['class'] for s in self.rotas[rota]['flow']]
+
+    def test_acha_as_rotas_com_prefixo_dos_grupos(self):
+        self.assertEqual(sorted(self.rotas), sorted([
+            'GET /', 'GET /api/v1/estoque/{produtoId}', 'POST /login', 'GET /ping', 'POST /ping', 'POST /api/v1/pedidos',
+            'GET /api/v1/pedidos/{id}', 'DELETE /api/v1/pedidos/{id}', 'PUT /api/v1/pedidos/{id}/cancelar']))
+
+    def test_parametros_resumo_e_resposta(self):
+        r = self.rotas['GET /api/v1/estoque/{produtoId}']
+        self.assertEqual([p['name'] for p in r['pathParams']], ['produtoId'])
+        self.assertEqual([(p['name'], p['required']) for p in r['queryParams']], [('minimo', False), ('situacao', False)])
+        self.assertIsNone(r['body'])
+        self.assertEqual((r['action'], r['summary'], r['controller']), ('ObterSaldo', 'Saldo de um produto', 'Estoque'))
+        self.assertEqual(r['response']['type'], 'SaldoDto')
+        self.assertEqual(r['flow'][0]['statuses'], [200, 404])
+        self.assertEqual(r['tableOps'], {'estoque': 'R'})
+        linha = MINIMAL['Program.cs'].split('\n').index(next(x for x in MINIMAL['Program.cs'].split('\n') if 'produtoId:int' in x)) + 1
+        self.assertEqual(r['line'], linha)
+
+    def test_funcao_solta_e_record_posicional(self):
+        r = self.rotas['POST /login']
+        self.assertEqual(r['body']['example'], {'usuario': 'string', 'password': 'string'})
+        self.assertEqual(r['response']['type'], 'TokenDto')
+
+    def test_rota_aberta_ou_protegida(self):
+        self.assertTrue(self.rotas['POST /login']['public'])
+        self.assertTrue(self.rotas['GET /']['public'])
+        self.assertFalse(self.rotas['POST /api/v1/pedidos']['public'])
+
+    def test_comando_ligado_ao_handler_sem_registro_explicito(self):
+        self.assertEqual(self.classes('POST /api/v1/pedidos'),
+                         ['PedidosEndpoints', 'CriarPedidoCommandHandler', 'PedidoRepository', 'AvisarCliente', 'BaixarEstoque'])
+        self.assertEqual(self.rotas['POST /api/v1/pedidos']['tableOps'], {'pedidos': 'W'})
+        self.assertEqual(self.rotas['POST /api/v1/pedidos']['body']['type'], 'CriarPedidoCommand')
+
+    def test_consulta_nao_conta_como_gravacao(self):
+        r = self.rotas['GET /api/v1/pedidos/{id}']
+        self.assertEqual(self.classes('GET /api/v1/pedidos/{id}'), ['PedidosEndpoints', 'ObterPedidoQueryHandler', 'PedidoRepository'])
+        self.assertTrue(r['flow'][1]['query'])
+        self.assertEqual(r['tableOps'], {'pedidos': 'R'})
+
+    def test_comandos_de_mesmo_nome_nao_se_misturam(self):
+        self.assertEqual(self.classes('DELETE /api/v1/pedidos/{id}')[1:], ['ExcluirPedido.Handler'])
+        self.assertEqual(self.classes('PUT /api/v1/pedidos/{id}/cancelar')[1:], ['CancelarPedido.Handler'])
+
+
+class MinimalApiCasosDificeis(unittest.TestCase):
+    def ler(self, program, outros=''):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for nome, texto in (('Program.cs', 'var app = builder.Build();\n' + program), ('Outros.cs', outros)):
+            with open(os.path.join(tmp, nome), 'w', encoding='utf-8') as f:
+                f.write(texto)
+        return {r['id'].split('#')[0]: r for r in csharp.scan(tmp)['routes']}
+
+    def test_variaveis_da_rota(self):
+        r = self.ler("""
+app.MapGet("/a/{cod:regex(^\\\\d{{3}}$)}", (string cod) => 1);
+app.MapGet("/b/{*resto}", (string resto) => 1);
+app.MapGet("/c/{id:int?}", (int? id) => 1);""")
+        self.assertEqual(list(r), ['GET /a/{cod}', 'GET /b/{resto}', 'GET /c/{id}'])
+        self.assertTrue(all(len(x['pathParams']) == 1 for x in r.values()))
+
+    def test_constante_feita_de_outra(self):
+        r = self.ler('app.MapGet(Rotas.Todos, () => 1);',
+                     'public static class Rotas { public const string Base = "/api/t"; public const string Todos = Base + "/todos"; }')
+        self.assertEqual(list(r), ['GET /api/t/todos'])
+
+    def test_comando_com_with_e_corpo_dicionario(self):
+        r = self.ler("""
+app.MapPost("/a", async (ISender s, CriarCommand c) => await s.Send(c with { Id = 2 }));
+app.MapPut("/b", (Dictionary<string, int> dados) => 1);""", """
+public record CriarCommand(int Id) : IRequest;
+public class Criar : IRequestHandler<CriarCommand> { public Task Handle(CriarCommand c, CancellationToken t) { return X(); } }""")
+        self.assertEqual([s['class'] for s in r['POST /a']['flow']], ['Program', 'Criar'])
+        self.assertEqual(r['PUT /b']['body']['type'], 'Dictionary<string, int>')
+
+    def test_codigo_incompleto_nao_derruba(self):
+        for texto in ('app.MapGet(', 'app.MapGet("/x", (int id =>', 'app.MapGroup("/x").MapGet("/y"'):
+            self.ler(texto)
+
+
 class LeituraDoCodigo(unittest.TestCase):
     def test_chaves_dentro_de_texto_nao_contam(self):
         for txt, fim in (('{ a("}"); { } }x', 14), ('{ "\\"}" }', 8), ('{ "aberta', 8), ('{ { }', 4)):

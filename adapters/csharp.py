@@ -1,16 +1,27 @@
 """Adapter ASP.NET Core (C#): extrai rotas e rastreia a lógica por análise estática.
 
-Fluxo rastreado: Controller -> (campos injetados) -> implementação via DI -> métodos chamados
+Fluxo rastreado: Controller ou minimal API -> (campos injetados) -> implementação via DI -> métodos chamados
 -> Commands enviados ao mediator -> Handler.Handle(Command) -> Repositórios -> tabelas.
 """
 import bisect
 import os
 import re
+import sys
+
+from . import minimal
 
 HTTP_RE = re.compile(r'\[\s*Http(Get|Post|Put|Delete|Patch)\s*(?:\(\s*(?:template\s*:\s*)?"([^"]*)"[^)]*\))?\s*\]')
 ROUTE_RE = re.compile(r'\[\s*Route\s*\(\s*"([^"]*)"\s*\)\s*\]')
-CLASS_RE = re.compile(r'\b(?:class|record|interface)\s+(\w+)(?:\s*<[^>{]*>)?\s*(?:\(([^)]*)\))?\s*(?::\s*([^{]+))?\{')
+# um tipo termina em { ou, sem corpo, em ;  ->  record CriarPedido(int Id) : IRequest;
+CLASS_RE = re.compile(r'\b(class|record(?:\s+(?:class|struct))?|interface)\s+(\w+)(?:\s*<[^>{;]*>)?\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*(?::\s*([^{;]+))?([{;])')
+ENUM_RE = re.compile(r'\benum\s+(\w+)')
+# IRequestHandler<X, Y>, INotificationHandler<X>, ICommandHandler<X>... na declaração da classe
+HANDLER_BASE_RE = re.compile(r'^(?:[\w.]+\.)?(I[A-Z]\w*)Handler\s*<\s*([\w.]+)\s*[,>]')
+SERVICE_RE = re.compile(r'Add(?:Scoped|Transient|Singleton|DbContext\w*|HttpClient)\s*<\s*(\w+)\s*[,>]')
 CONST_RE = re.compile(r'const\s+string\s+(\w+)\s*=\s*((?:@?"(?:[^"\\]|\\.|"")*"\s*\+?\s*)+);', re.S)
+CONST_EXPR_RE = re.compile(r'const\s+string\s+(\w+)\s*=\s*([^;]+);')  # const feita de outras: Base + "/x"
+# {id}, {id:int?}, {*resto}, {cod:regex(^\d{{3}}$)}
+ROUTE_VAR_RE = re.compile(r'\{\**(\w+)(?:[:=](?:[^{}]|\{\{|\}\})*)?\??\}')
 FIELD_RE = re.compile(r'(?:private|protected|public|internal)\s+(?:readonly\s+)?([\w<>.,\s?]+?)\s+(_\w+)\s*[;=]')
 METHOD_DECL_RE = re.compile(
     r'(?:public|private|protected|internal)\s+(?:static\s+|async\s+|virtual\s+|override\s+|new\s+)*'
@@ -142,13 +153,14 @@ def base_name(t):
 
 
 class ClassInfo:
-    __slots__ = ('name', 'file', 'body', 'bases', 'attrs', 'line', 'namespace', 'kind', 'off', 'nls', 'abspath', 'methods')
+    __slots__ = ('name', 'file', 'body', 'bases', 'attrs', 'line', 'namespace', 'kind', 'off', 'nls', 'abspath', 'methods', 'ctor')
 
     def __init__(self, name, file, body, bases, attrs, line, namespace, kind):
         self.name, self.file, self.body, self.bases = name, file, body, bases
         self.attrs, self.line, self.namespace, self.kind = attrs, line, namespace, kind
         self.off, self.nls, self.abspath = 0, [], ''
         self.methods = None  # preenchido na primeira leitura
+        self.ctor = ''  # parâmetros do record posicional ou do construtor primário
 
     def line_at(self, body_pos):
         return bisect.bisect_right(self.nls, self.off + body_pos) + 1
@@ -158,10 +170,14 @@ class CSharpProject:
     def __init__(self, root):
         self.root = os.path.abspath(root)
         self.classes = {}
-        self.consts = {}
+        self.consts, self.const_exprs = {}, {}
         self.di = {}
         self.handlers = {}
         self.files = []
+        self.by_request = {}  # comando, consulta ou evento -> classes que o tratam, pela declaração (é o que AddMediatR registra)
+        self.services, self.enums = set(), set()
+        self.map_sources, self.fallback_policy = [], False
+        self._by_file = None
         self._load()
 
     # ---------- indexação ----------
@@ -187,32 +203,95 @@ class CSharpProject:
             ns_m = re.search(r'namespace\s+([\w.]+)', src)
             ns = ns_m.group(1) if ns_m else ''
             for m in CLASS_RE.finditer(src):
-                kind_m = re.search(r'(class|record|interface)\s+\w+\s*', src[m.start():m.end()])
-                kind = kind_m.group(1) if kind_m else 'class'
+                kind = m.group(1).split()[0]
                 ob = m.end() - 1
-                cb = match_brace(src, ob)
+                if m.group(5) == '{':
+                    cb = match_brace(src, ob)
+                elif m.group(3) is not None or m.group(4):
+                    cb = ob + 1
+                else:
+                    continue
                 attr_start = max(src.rfind(';', 0, m.start()), src.rfind('}', 0, m.start()), src.rfind('{', 0, m.start()))
                 attrs = src[attr_start + 1:m.start()]
-                bases = [b.strip() for b in split_top(m.group(3) or '') if b.strip()]
+                bases = [b.strip() for b in split_top(m.group(4) or '') if b.strip()]
                 bases = [re.sub(r'\bwhere\b.*', '', b).strip() for b in bases]
-                info = ClassInfo(m.group(1), rel, src[ob + 1:cb], bases, attrs,
+                info = ClassInfo(m.group(2), rel, src[ob + 1:cb], bases, attrs,
                                  bisect.bisect_right(nls, m.start()) + 1, ns, kind)
-                info.off, info.nls, info.abspath = ob + 1, nls, path
-                self.classes.setdefault(m.group(1), []).append(info)
+                info.off, info.nls, info.abspath, info.ctor = ob + 1, nls, path, m.group(3) or ''
+                self.classes.setdefault(m.group(2), []).append(info)
+                if kind != 'interface' and 'abstract' not in attrs:
+                    for b in bases:
+                        hb = HANDLER_BASE_RE.match(b)
+                        if hb:
+                            event = bool(re.search('Notification|Event', hb.group(1)))
+                            self.by_request.setdefault(hb.group(2).split('.')[-1], []).append((info, event))
                 if kind == 'class':
                     for cm in CONST_RE.finditer(info.body):
                         self.consts[f'{info.name}.{cm.group(1)}'] = unescape_cs(cm.group(2))
+                    for cm in CONST_EXPR_RE.finditer(info.body):
+                        self.const_exprs[f'{info.name}.{cm.group(1)}'] = cm.group(2)
             for m in DI_HANDLER_RE.finditer(src):
                 self.handlers.setdefault(m.group(1), m.group(2))
             for m in DI_RE.finditer(src):
                 iface = base_name(m.group(1))
                 if iface != 'IRequestHandler':
                     self.di.setdefault(iface, base_name(m.group(2)))
+            self.services.update(m.group(1) for m in SERVICE_RE.finditer(src))
+            self.enums.update(m.group(1) for m in ENUM_RE.finditer(src))
+            self.fallback_policy = self.fallback_policy or 'FallbackPolicy' in src
+            if minimal.SOURCE_RE.search(src):
+                self.map_sources.append((path, rel, src, nls))
+
+    def enclosing(self, path, pos, skip=None):
+        """Classe mais interna que contém a posição no arquivo."""
+        if self._by_file is None:
+            self._by_file = {}
+            for infos in self.classes.values():
+                for c in infos:
+                    self._by_file.setdefault(c.abspath, []).append(c)
+        inside = [c for c in self._by_file.get(path, []) if c is not skip and c.off <= pos <= c.off + len(c.body)]
+        return max(inside, key=lambda c: c.off) if inside else None
+
+    def is_inside(self, ci, outer):
+        return any(q.abspath == ci.abspath and q.off <= ci.off <= q.off + len(q.body) for q in self.classes.get(outer, []))
+
+    def label(self, ci):
+        """Nome para mostrar, com a classe de fora quando há vários iguais (CriarPedido.Handler)."""
+        outer = self.enclosing(ci.abspath, ci.off - 1, ci) if len(self.classes.get(ci.name, ())) > 1 else None
+        return f'{outer.name}.{ci.name}' if outer else ci.name
+
+    def handlers_of(self, typ, caller=None, outer=None):
+        """Quem trata um comando, consulta ou evento: [(nome, classe, método)].
+
+        Vale o registro explícito; sem ele, a declaração da classe, que é o que AddMediatR usa. Evento pode ter vários.
+        Nome repetido (CriarPedido.Command, ExcluirPedido.Command) só é ligado quando dá para saber qual é."""
+        def handle(c):
+            rx = re.compile(r'\s*(?:\w+\.)*' + typ + r'\b')
+            return next((m for m in self.methods(c) if m['name'] in ('Handle', 'HandleAsync') and rx.match(m['params'])), None)
+
+        name = self.handlers.get(typ)
+        if name:
+            found = [(name, c, handle(c)) for c in self.classes.get(name, [])]
+            return [x for x in found if x[2]][:1] or [(name, None, None)]
+        entries = self.by_request.get(typ, [])
+        if len(entries) > 1 and not all(event for _, event in entries):
+            if outer:
+                entries = [e for e in entries if self.is_inside(e[0], outer)]
+            elif caller:
+                entries = [e for e in entries if e[0].abspath == caller.abspath]
+            if len(entries) != 1:
+                return []
+        return [(self.label(c), c, handle(c)) for c, _ in entries if handle(c)]
 
     def cls(self, name, prefer_ns=None):
         cands = self.classes.get(base_name(name)) or []
         if not cands:
             return None
+        if len(cands) > 1 and '.' in name:  # CriarPedido.Command: o que está dentro de CriarPedido
+            outer = re.sub(r'<.*|\s+', '', name).split('.')[-2]
+            for c in cands:
+                if self.is_inside(c, outer):
+                    return c
         if prefer_ns:
             for c in cands:
                 if prefer_ns in c.namespace:
@@ -310,6 +389,9 @@ class CSharpProject:
             t = re.sub(r'\s+', '', m.group(1))
             if t not in ('return', 'var', 'await'):
                 out[m.group(2)] = t
+        if ci.ctor and ci.kind == 'class':  # construtor primário: class X(IRepo repo)
+            for p in parse_params(ci.ctor):
+                out.setdefault(p['csname'], re.sub(r'\s+', '', p['type']))
         return out
 
     # ---------- modelos / schemas ----------
@@ -332,7 +414,7 @@ class CSharpProject:
         if low in PRIMITIVES:
             return {'type': low, 'example': PRIMITIVES[low]}
         name = base_name(t)
-        ci = self.cls(name)
+        ci = self.cls(t)
         if not ci:
             return {'type': name, 'example': None}
         if 'enum ' in ci.attrs or re.search(r'\benum\s+' + name, ci.attrs + ' ' + ci.name):
@@ -349,8 +431,10 @@ class CSharpProject:
             guard += 1
         seen_props = set()
         for c in chain:
-            for pm in PROP_RE.finditer(c.body):
-                attrs, ptype, pname = pm.group(1), re.sub(r'\s+', '', pm.group(2)), pm.group(3)
+            found = [(p['attrs'], p['type'], p['csname']) for p in parse_params(c.ctor)] if c.kind == 'record' else []
+            found += [pm.groups() for pm in PROP_RE.finditer(c.body)]
+            for attrs, ptype, pname in found:
+                ptype = re.sub(r'\s+', '', ptype)
                 if pname in seen_props or '[JsonIgnore' in attrs:
                     continue
                 seen_props.add(pname)
@@ -390,6 +474,10 @@ def example_from(schema):
 CALL_RE = re.compile(r'\b(_\w+|this\.\w+)\s*\.\s*(\w+)\s*(?:<[^<>()]*>)?\s*\(')
 LOCAL_CALL_RE = re.compile(r'(?<![.\w])([A-Z]\w+)\s*\(')
 NEW_CMD_RE = re.compile(r'new\s+(\w+(?:Command|Event|Query|Request))\s*[({]')
+SEND_RE = re.compile(r'\.\s*(?:Send|Publish)(?:Async|Command|Event|Query)?\s*(?:<[^<>()]*>)?\s*\(\s*(\w+)\s*(?:[,)]|with\b)')
+NEW_RE = re.compile(r'\bnew\s+(?:(?:\w+\.)*(\w+)\.)?(\w+)\s*[({]')
+QUERY_RE = re.compile(r'Query$|^(?:Get|List|Obter|Listar|Buscar|Consultar|Search|Find)')
+MEDIATORS = ('IMediatorHandler', 'IMediator', 'ISender', 'IPublisher')
 IF_RE = re.compile(r'\bif\s*\(')
 MSG_RE = re.compile(r'(?:AddError|AddNotification|AdicionarErro|AddModelError|NotificarErro|Notificar|throw\s+new\s*\w*)\s*\(\s*(?:[^,()]*,\s*)?\$?@?"([^"]{3,})"')
 STATUS_RE = re.compile(r'\b(NotFound|BadRequest|Unauthorized|Forbid|NoContent|Ok|Created|CreatedAtAction|Conflict|StatusCode)\s*\(([^;]{0,40})')
@@ -416,7 +504,7 @@ RULES = {
     'sql-injection': ('alta', 'SQL montado com concatenação/interpolação',
                       'Valores entram direto na string SQL: risco de SQL injection e de erro com aspas/acentos.'),
     'public-write': ('alta', 'Rota pública que altera dados',
-                     'A rota está marcada como pública e grava/altera dados sem exigir token.'),
+                     'A rota está aberta (marcada como pública ou, em minimal API, sem `RequireAuthorization`) e grava/altera dados sem exigir token.'),
     'async-void': ('alta', '`async void`', 'Exceções em `async void` derrubam o processo e não podem ser aguardadas.'),
     'blocking-async': ('media', 'Bloqueio síncrono em código assíncrono',
                        '`.Result`/`.Wait()` bloqueiam a thread e podem causar deadlock e queda de throughput.'),
@@ -429,13 +517,13 @@ RULES = {
     'throw-ex': ('baixa', '`throw ex;` perde o stack trace', 'Use `throw;` para relançar preservando a origem.'),
     'generic-exception': ('baixa', 'Exceção genérica', '`throw new Exception(...)`/`throw new(...)` dificulta tratar erros específicos.'),
     'async-no-await': ('baixa', '`async` sem `await`', 'O método é `async` mas não aguarda nada: overhead desnecessário e aviso CS1998.'),
-    'no-summary': ('baixa', 'Rota sem descrição no Swagger', 'Falta `[SwaggerOperation]` com resumo.'),
+    'no-summary': ('baixa', 'Rota sem descrição no Swagger', 'Falta `[SwaggerOperation]` com resumo (ou `.WithSummary(...)`, em minimal API).'),
 }
 FIXES = {
     'missing-return': lambda ctx: f"if ({ctx.get('cond','...')})\n    return {ctx.get('expr','...')};",
     'empty-catch': lambda ctx: "catch (Exception ex)\n{\n    _logger.LogError(ex, \"Falha ao ...\");\n    throw; // ou retornar erro para o chamador\n}",
     'sql-injection': lambda ctx: "// use parâmetros em vez de concatenar\nvar sql = \"SELECT ... WHERE campo = @valor\";\ncmd.Parameters.AddWithValue(\"@valor\", valor);\n// ou migre a leitura para EF (AppDbContext)",
-    'public-write': lambda ctx: "// remova o atributo de acesso público ([AllowAnonymous] ou equivalente) ou valide o chamador explicitamente",
+    'public-write': lambda ctx: "app.MapPost(...)\n   .RequireAuthorization();\n// ou valide o chamador explicitamente" if ctx.get('minimal') else "// remova o atributo de acesso público ([AllowAnonymous] ou equivalente) ou valide o chamador explicitamente",
     'async-void': lambda ctx: "public async Task NomeDoMetodo(...)",
     'blocking-async': lambda ctx: f"var resultado = await {ctx.get('expr','metodoAsync()')};",
     'n-plus-one': lambda ctx: "// busque em lote antes do laço\nvar ids = itens.Select(x => x.Id).ToList();\nvar mapa = (await _repo.GetByIds(ids)).ToDictionary(x => x.Id);\nforeach (var item in itens) { var dado = mapa[item.Id]; ... }",
@@ -444,7 +532,7 @@ FIXES = {
     'throw-ex': lambda ctx: "throw;",
     'generic-exception': lambda ctx: "throw new InvalidOperationException(\"mensagem clara\");\n// ou DomainException específica do módulo",
     'async-no-await': lambda ctx: "// remova async e retorne Task.FromResult(...) ou aguarde a chamada assíncrona",
-    'no-summary': lambda ctx: "[SwaggerOperation(XDescriptions.Summary, XDescriptions.Description)]",
+    'no-summary': lambda ctx: "app.MapGet(...)\n   .WithSummary(\"O que a rota faz\");" if ctx.get('minimal') else "[SwaggerOperation(XDescriptions.Summary, XDescriptions.Description)]",
 }
 
 
@@ -468,7 +556,7 @@ def analyze_body(body, line_of=lambda p: 0, fields=None, method=None):
             action = after[:after.find(';') + 1] if ';' in after else after[:120]
         a = action.strip()
         first = a.split(';')[0].strip()
-        if re.match(r'^(new\s+\w+|\w*Response|NotFound|BadRequest|Unauthorized|Forbid|Conflict|Problem|ValidationProblem|StatusCode)\b', first):
+        if re.match(r'^(new\s+\w+|\w*Response|(?:Typed)?Results\.\w+|NotFound|BadRequest|Unauthorized|Forbid|Conflict|Problem|ValidationProblem|StatusCode)\b', first):
             issues.append(make_issue('missing-return', line_of(m.start()), f'if ({cond}) {first};', cond=clean(cond, 80), expr=first))
         conds.append({'cond': clean(cond, 140), 'action': clean(a, 160), 'line': line_of(m.start())})
     for m in MSG_RE.finditer(body):
@@ -528,9 +616,10 @@ class Tracer:
     def __init__(self, proj, max_depth=4, max_steps=40):
         self.p, self.max_depth, self.max_steps = proj, max_depth, max_steps
 
-    def trace(self, ci, method):
-        self.steps, self.seen = [], set()
-        self._walk(ci, method, 0, None, 'controller')
+    def trace(self, ci, method, scope=None):
+        """scope: parâmetros de quem atende uma minimal API, que recebem os serviços injetados."""
+        self.steps, self.seen, self.scope = [], set(), scope
+        self._walk(ci, method, 0, None, 'controller' if scope is None else 'endpoint')
         return self.steps
 
     def _layer(self, ci):
@@ -548,12 +637,14 @@ class Tracer:
             return 'service'
         return 'other'
 
-    def _walk(self, ci, m, depth, parent, via, owner=None):
-        key = (ci.name, m['name'], len(split_top(m['params'])))
+    def _walk(self, ci, m, depth, parent, via, owner=None, query=False):
+        key = (self.p.label(ci), m['name'], len(split_top(m['params'])))
         if key in self.seen or len(self.steps) >= self.max_steps:
             return
         self.seen.add(key)
         fields = self.p.fields(ci)
+        if via == 'endpoint':
+            fields.update(self.scope)
         bo = m.get('body_off', 0)
         conds, msgs, statuses, issues, ops = analyze_body(m['body'], lambda p: ci.line_at(bo + p), fields, m)
         decl = m.get('attrs', '') + ' ' + m['ret']
@@ -565,7 +656,7 @@ class Tracer:
         step = {
             'id': idx, 'parent': parent, 'depth': depth, 'class': ci.name, 'method': m['name'],
             'layer': self._layer(ci), 'file': ci.file,
-            'line': m.get('line', ci.line), 'abspath': ci.abspath, 'via': via, 'signature': f"{m['ret']} {m['name']}({clean(m['params'], 200)})",
+            'line': m.get('line', ci.line), 'abspath': ci.abspath, 'via': via, 'signature': f"{m['ret']} {m['name']}({clean(m['params'], 200)})".strip(),
             'conditions': conds, 'messages': msgs, 'statuses': sorted(statuses), 'issues': issues,
             'warnings': [i['title'] for i in issues], 'ops': ops, 'tables': sorted(ops), 'code': m['body'].strip('\n')[:6000], 'calls': [],
         }
@@ -573,6 +664,12 @@ class Tracer:
         if oc:
             step['class'] = f'{oc.name} ({ci.name})'
             step['layer'] = self._layer(oc)
+        if via == 'endpoint':
+            step['layer'] = 'endpoint'
+        elif via.startswith('mediator'):
+            step['class'], step['layer'] = self.p.label(ci), 'handler'
+            if query:
+                step['query'] = True  # só consulta: não conta como gravação
         if step['layer'] == 'repository':
             for b in (oc or ci).bases + ci.bases:
                 gm = re.search(r'<\s*(\w+)\s*>', b)
@@ -597,8 +694,25 @@ class Tracer:
             pc = match_brace(body, cm.end() - 1, '(', ')')
             nargs = len(split_top(body[cm.end():pc]))
             events.append((cm.start(), 'field', fields[fld], cm.group(2), nargs, fld))
+        names = [n for n in fields if not n.startswith('_')]
+        if names:
+            for cm in re.finditer(r'(?<![\w.])(' + '|'.join(map(re.escape, names)) + r')\s*[?!]?\.\s*(\w+)\s*(?:<[^<>()]*>)?\s*\(', body):
+                pc = match_brace(body, cm.end() - 1, '(', ')')
+                events.append((cm.start(), 'field', fields[cm.group(1)], cm.group(2), len(split_top(body[cm.end():pc])), cm.group(1)))
+        sent = set()
         for nm in NEW_CMD_RE.finditer(body):
             events.append((nm.start(), 'command', nm.group(1), None, None, None))
+            sent.add(nm.group(1))
+        for nm in NEW_RE.finditer(body):  # new Ping { } ou new CriarPedido.Command(...)
+            outer, typ = nm.groups()
+            if typ in self.p.by_request and (outer or not NEW_CMD_RE.match(body, nm.start())):
+                events.append((nm.start(), 'command', typ, None, None, outer))
+                sent.add(typ)
+        for sm in SEND_RE.finditer(body):  # Send(comando), com o comando vindo de um parâmetro ou variável
+            outer, typ = self._type_of(sm.group(1), m, body[:sm.start()])
+            if typ in self.p.by_request and typ not in sent:
+                events.append((sm.start(), 'command', typ, None, None, outer))
+                sent.add(typ)
         for lm in LOCAL_CALL_RE.finditer(body):
             name = lm.group(1)
             if name in IGNORED_LOCAL or name.endswith('Response'):
@@ -614,8 +728,8 @@ class Tracer:
             if len(self.steps) >= self.max_steps:
                 break
             if kind == 'field':
-                if base_name(typ) in ('IMediatorHandler', 'IMediator', 'ILogger', 'IMapper', 'IConfiguration', 'IHttpContextAccessor', 'IMemoryCache'):
-                    if base_name(typ) in ('IMediatorHandler', 'IMediator'):
+                if base_name(typ) in MEDIATORS + ('ILogger', 'IMapper', 'IConfiguration', 'IHttpContextAccessor', 'IMemoryCache'):
+                    if base_name(typ) in MEDIATORS:
                         step['calls'].append({'type': 'mediator', 'label': f'{fld}.{meth}()'})
                     continue
                 impl = self.p.impl_of(typ)
@@ -627,22 +741,31 @@ class Tracer:
                 else:
                     step['calls'].append({'type': 'external', 'label': label, 'iface': base_name(typ)})
             elif kind == 'command':
-                handler = self.p.handlers.get(typ)
-                step['calls'].append({'type': 'command', 'label': f'new {typ}(...)', 'target': handler})
-                if handler:
-                    hci = None
-                    for c in self.p.classes.get(handler, []):
-                        for hm in self.p.methods(c):
-                            if hm['name'] == 'Handle' and re.match(r'\s*' + typ + r'\b', hm['params']):
-                                self._walk(c, hm, depth + 1, idx, f'mediator → {handler}')
-                                hci = c
-                                break
-                        if hci:
-                            break
+                found = self.p.handlers_of(typ, ci, fld)
+                step['calls'].append({'type': 'command', 'label': f"new {fld + '.' if fld else ''}{typ}(...)", 'target': ', '.join(x[0] for x in found) or None})
+                query = not typ.endswith('Command') and bool(QUERY_RE.search(typ) or (fld and QUERY_RE.search(fld)))
+                for handler, hci, hm in found:
+                    if hm:
+                        self._walk(hci, hm, depth + 1, idx, f'mediator → {handler}', query=query)
             elif kind == 'local' and depth < self.max_depth:
                 tci, tm = self.p.find_method(typ, meth, nargs)
                 if tm and tci.name == ci.name and tm['name'] != m['name']:
                     self._walk(tci, tm, depth + 1, idx, 'método interno')
+
+    @staticmethod
+    def _type_of(var, m, before):
+        """(classe de fora, tipo) de uma variável, pelo parâmetro do método ou pela atribuição mais próxima."""
+        typ = next((p['type'] for p in parse_params(m['params']) if p['csname'] == var), None)
+        if not typ:
+            found = list(re.finditer(r'([\w.]+)\s+' + var + r'\s*=\s*([^;]*)', before))
+            if not found:
+                return None, None
+            typ, value = found[-1].groups()
+            if typ == 'var':  # var cmd = _mapper.Map<CriarPedidoCommand>(vm)
+                g = re.search(r'\w+\s*<\s*([\w.]+)\s*>\s*\(', value)
+                typ = g.group(1) if g else ''
+        parts = re.sub(r'\s+', '', typ).rstrip('?').split('.')
+        return (parts[-2] if len(parts) > 1 else None), parts[-1]
 
 
 # ---------- extração de rotas ----------
@@ -662,7 +785,7 @@ def parse_params(param_text):
             continue
         ptype, pname = toks
         src = None
-        for s in ('FromBody', 'FromQuery', 'FromRoute', 'FromHeader', 'FromForm', 'FromServices'):
+        for s in ('FromBody', 'FromQuery', 'FromRoute', 'FromHeader', 'FromForm', 'FromServices', 'FromKeyedServices'):
             if s in attrs:
                 src = s[4:].lower()
         nm = re.search(r'From\w+\s*\(\s*Name\s*=\s*"([^"]+)"', attrs)
@@ -671,11 +794,180 @@ def parse_params(param_text):
     return out
 
 
+
+# tipos que o ASP.NET entrega prontos a uma minimal API: não vêm da requisição
+SPECIAL_TYPES = {'HttpContext', 'HttpRequest', 'HttpResponse', 'CancellationToken', 'ClaimsPrincipal', 'Stream', 'PipeReader'}
+SERVICE_NAME_RE = re.compile(r'(?:Service|Repository|DbContext|Context|Validator|Client|Factory|Manager|Options|Handler)$')
+
+
+def minimal_params(proj, params, path, verb):
+    """De onde vem cada parâmetro, pelas regras da minimal API: rota, consulta, corpo ou serviço injetado."""
+    in_path = {v.lower(): v for v in re.findall(r'\{\*{0,2}(\w+)', path)}
+    out = []
+
+    def simple(t):
+        item = COLLECTION_RE.match(t)
+        n = base_name(item.group(1) if item else t.replace('[]', ''))
+        return n.lower() in PRIMITIVES or n in proj.enums
+
+    def service(t):
+        n = base_name(t)
+        ci = proj.cls(t)
+        if n in SPECIAL_TYPES or n in proj.services or (ci and ci.kind == 'interface'):
+            return True
+        if not ci:
+            return not COLLECTION_RE.match(t) and '[]' not in t and not re.match(r'I?Dictionary<|JsonElement$|JsonDocument$|JsonNode$|JsonObject$|object$', t)
+        return bool(SERVICE_NAME_RE.search(n)) or not (proj.schema(t) or {}).get('properties') and bool(proj.methods(ci))
+
+    def add(p):
+        t = re.sub(r'\s+', '', p['type']).rstrip('?')
+        if p['name'].lower() in in_path and p['source'] in (None, 'route'):
+            p = {**p, 'name': in_path[p['name'].lower()], 'source': 'route'}
+        elif p['source'] is None:
+            if base_name(t) in ('IFormFile', 'IFormFileCollection', 'IFormCollection'):
+                p = {**p, 'source': 'form'}
+            elif simple(t):
+                p = {**p, 'source': 'query'}
+            elif service(t) or verb in ('GET', 'DELETE'):
+                p = {**p, 'source': 'services'}
+            else:
+                p = {**p, 'source': 'body'}
+        elif p['source'] == 'keyedservices':
+            p = {**p, 'source': 'services'}
+        out.append(p)
+
+    for p in params:
+        if 'AsParameters' in p['attrs']:
+            ci = proj.cls(p['type'])
+            props = (parse_params(ci.ctor) if ci.kind == 'record' else []) if ci else []
+            if ci:
+                props += [x for m in PROP_RE.finditer(ci.body) for x in parse_params(f'{m.group(1)} {m.group(2)} {m.group(3)}')]
+            for x in props:
+                add(x)
+        else:
+            add(p)
+    return out
+
+
+def minimal_return(ret, produces):
+    """Tipo devolvido: .Produces<T>() ou o retorno do método, sem Task, Ok<T> e Results<Ok<T>, NotFound>."""
+    for typ, args in produces:
+        code = re.search(r'\d{3}', args)
+        if not code or code.group(0)[0] == '2':
+            return typ.strip()
+    t = re.sub(r'\s+', ' ', ret or '').strip()
+    t = re.sub(r'^(?:Value)?Task<(.+)>$', r'\1', t)
+    union = re.match(r'^Results<(.+)>$', t)
+    if union:
+        t = next((x.strip() for x in split_top(union.group(1)) if '<' in x), 'IResult')
+    ok = re.match(r'^(?:Ok|Created|CreatedAtRoute|Accepted|JsonHttpResult)<(.+)>$', t)
+    if ok:
+        return ok.group(1)
+    return 'IResult' if t in ('', 'ValueTask', 'Ok', 'NoContent', 'Created') else t
+
+
 def scan(root, base_url_hint=None):
     proj = CSharpProject(root)
     tracer = Tracer(proj)
     routes = []
     controllers = []
+    seen = set()
+
+    def add_route(ci, m, verb, path, cname, version, summary, description, is_public, mini=None):
+        params = parse_params(m['params'])
+        scope = None
+        if mini:
+            scope = {p['csname']: re.sub(r'\s+', '', p['type']) for p in params}
+            params = minimal_params(proj, params, path, verb)
+        route_vars = ROUTE_VAR_RE.findall(path)
+        path_clean = ROUTE_VAR_RE.sub(r'{\1}', path)
+        path_params, query_params, header_params, body = [], [], [], None
+        for p in params:
+            if p['source'] in ('services', 'keyedservices'):
+                continue
+            sp = re.search(r'SwaggerParameter\s*\(\s*([^,)]+)', p['attrs'])
+            pdesc = ''
+            if sp:
+                a = sp.group(1).strip()
+                pdesc = unescape_cs(a) if a.startswith('"') else proj.consts.get('.'.join(a.split('.')[-2:]), '')
+            low = base_name(p['type']).lower()
+            is_simple = low in PRIMITIVES or (proj.cls(p['type']) and 'enum' in (proj.cls(p['type']).attrs + proj.cls(p['type']).kind))
+            if p['name'] in route_vars or p['source'] == 'route':
+                path_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc, 'required': True})
+            elif p['source'] == 'body' or (p['source'] is None and not is_simple and verb in ('POST', 'PUT', 'PATCH')):
+                sch = proj.schema(p['type'])
+                body = {'type': p['type'], 'schema': sch, 'example': example_from(sch)}
+            elif p['source'] == 'header':
+                header_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc})
+            elif p['source'] == 'form':
+                body = body or {'type': 'multipart/form-data', 'form': True, 'fields': []}
+                body.setdefault('fields', []).append({'name': p['name'], 'type': p['type']})
+            else:
+                if is_simple or (mini and p['source'] == 'query') or '[]' in p['type'] or COLLECTION_RE.match(re.sub(r'\s+', '', p['type'])):
+                    query_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc,
+                                         'required': p['default'] is None and not p['type'].endswith('?'), 'default': p['default']})
+                else:
+                    sch = proj.schema(p['type'])
+                    for prop in (sch or {}).get('properties', []):
+                        query_params.append({'name': prop['name'], 'type': prop['type'], 'description': prop['description'],
+                                             'required': 'obrigatório' in prop['rules'], 'from': p['type']})
+        ret = m['ret']
+        if mini:
+            ret = minimal_return(ret, mini['produces'])
+        inner = re.sub(r'^(?:async\s+)?Task<(.+)>$', r'\1', ret)
+        inner = re.sub(r'^ActionResult<(.+)>$', r'\1', inner)
+        paginated = inner.startswith('PaginatedListResponse<')
+        rt = re.sub(r'^PaginatedListResponse<(.+)>$', r'\1', inner)
+        response = None
+        if rt not in ('IActionResult', 'ActionResult', 'Task', 'void', 'IResult', ''):
+            sch = proj.schema(rt)
+            ex = example_from(sch)
+            if paginated:
+                ex = {'items': [ex], 'pageIndex': 1, 'totalPages': 1, 'totalCount': 1}
+            response = {'type': inner, 'schema': sch, 'example': ex, 'paginated': paginated}
+        steps = tracer.trace(ci, m, scope)
+        route_issues = []
+        for st_ in steps:
+            for iss in st_['issues']:
+                route_issues.append({**iss, 'step': st_['id'], 'where': f"{st_['class']}.{st_['method']}",
+                                     'file': st_['file'], 'abspath': st_['abspath']})
+        where = f'Map{verb.title()}("{path}")' if mini else f'[AllowAnonymous] [Http{verb.title()}] {m["name"]}'
+        ctrl_file = dict(file=ci.file, abspath=ci.abspath, step=0, where=f'{ci.name}.{m["name"]}')
+        writes = any(op == 'W' for st_ in steps for op in st_['ops'].values()) or any(st_['layer'] == 'handler' and not st_.get('query') for st_ in steps)
+        if is_public and verb in ('POST', 'PUT', 'PATCH', 'DELETE') and writes:
+            route_issues.append({**make_issue('public-write', m['line'], where, minimal=bool(mini)), **ctrl_file})
+        if not mini and body and not body.get('form') and 'ModelState' not in m['body']:
+            route_issues.append({**make_issue('no-modelstate', m['line'], m['name']), **ctrl_file})
+        if not summary:
+            route_issues.append({**make_issue('no-summary', m['line'], where if mini else m['name'], minimal=bool(mini)), **ctrl_file})
+        sev_order = {'alta': 0, 'media': 1, 'baixa': 2}
+        route_issues.sort(key=lambda x: sev_order[x['severity']])
+        types_used = []
+        if body and body.get('schema'):
+            collect_types(body['schema'], types_used)
+        for qp in query_params:
+            if qp.get('from') and qp['from'] not in types_used:
+                types_used.append(base_name(qp['from']))
+        types_out = []
+        if response and response.get('schema'):
+            collect_types(response['schema'], types_out)
+        rid = f'{verb} {path_clean}#{ci.name}.{m["name"]}'
+        if mini and rid in seen:
+            return
+        seen.add(rid)
+        routes.append({
+            'id': rid,
+            'method': verb, 'path': path_clean, 'controller': cname, 'version': version,
+            'action': m['name'], 'summary': summary, 'description': description,
+            'public': is_public, 'deprecated': 'Obsolete' in m['attrs'],
+            'pathParams': path_params, 'queryParams': query_params, 'headerParams': header_params,
+            'body': body, 'response': response, 'returnType': ret,
+            'flow': steps, 'explanation': explain(verb, path_clean, summary, steps, body, response, is_public),
+            'file': (mini or ctrl_file)['file'], 'abspath': (mini or ctrl_file)['abspath'], 'line': mini['line'] if mini else m['line'], 'issues': route_issues,
+            'typesIn': types_used, 'typesOut': types_out,
+            'tableOps': merge_ops(steps), 'models': sorted({st_['model'] for st_ in steps if st_.get('model')}),
+        })
+
     for name, infos in proj.classes.items():
         for ci in infos:
             if ci.kind != 'class' or not name.endswith('Controller') or 'abstract' in ci.attrs:
@@ -717,89 +1009,12 @@ def scan(root, base_url_hint=None):
                             vals.append(proj.consts.get(a.split('.')[-2] + '.' + a.split('.')[-1], a) if '.' in a else a)
                     summary = vals[0] if vals else ''
                     description = vals[1] if len(vals) > 1 else ''
-                params = parse_params(m['params'])
-                route_vars = re.findall(r'\{(\w+)(?::[^}]*)?\??\}', path)
-                path_clean = re.sub(r'\{(\w+)(?::[^}]*)?(\??)\}', r'{\1}', path)
-                path_params, query_params, header_params, body = [], [], [], None
-                for p in params:
-                    if p['source'] == 'services':
-                        continue
-                    sp = re.search(r'SwaggerParameter\s*\(\s*([^,)]+)', p['attrs'])
-                    pdesc = ''
-                    if sp:
-                        a = sp.group(1).strip()
-                        pdesc = unescape_cs(a) if a.startswith('"') else proj.consts.get('.'.join(a.split('.')[-2:]), '')
-                    low = base_name(p['type']).lower()
-                    is_simple = low in PRIMITIVES or (proj.cls(p['type']) and 'enum' in (proj.cls(p['type']).attrs + proj.cls(p['type']).kind))
-                    if p['name'] in route_vars or p['source'] == 'route':
-                        path_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc, 'required': True})
-                    elif p['source'] == 'body' or (p['source'] is None and not is_simple and verb in ('POST', 'PUT', 'PATCH')):
-                        sch = proj.schema(p['type'])
-                        body = {'type': p['type'], 'schema': sch, 'example': example_from(sch)}
-                    elif p['source'] == 'header':
-                        header_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc})
-                    elif p['source'] == 'form':
-                        body = body or {'type': 'multipart/form-data', 'form': True, 'fields': []}
-                        body.setdefault('fields', []).append({'name': p['name'], 'type': p['type']})
-                    else:
-                        if is_simple or '[]' in p['type'] or COLLECTION_RE.match(re.sub(r'\s+', '', p['type'])):
-                            query_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc,
-                                                 'required': p['default'] is None and not p['type'].endswith('?'), 'default': p['default']})
-                        else:
-                            sch = proj.schema(p['type'])
-                            for prop in (sch or {}).get('properties', []):
-                                query_params.append({'name': prop['name'], 'type': prop['type'], 'description': prop['description'],
-                                                     'required': 'obrigatório' in prop['rules'], 'from': p['type']})
-                ret = m['ret']
-                inner = re.sub(r'^(?:async\s+)?Task<(.+)>$', r'\1', ret)
-                inner = re.sub(r'^ActionResult<(.+)>$', r'\1', inner)
-                paginated = inner.startswith('PaginatedListResponse<')
-                rt = re.sub(r'^PaginatedListResponse<(.+)>$', r'\1', inner)
-                response = None
-                if rt not in ('IActionResult', 'ActionResult', 'Task', 'void'):
-                    sch = proj.schema(rt)
-                    ex = example_from(sch)
-                    if paginated:
-                        ex = {'items': [ex], 'pageIndex': 1, 'totalPages': 1, 'totalCount': 1}
-                    response = {'type': inner, 'schema': sch, 'example': ex, 'paginated': paginated}
-                steps = tracer.trace(ci, m)
-                is_public = class_public or bool(PUBLIC_ATTR_RE.search(m['attrs']))
-                route_issues = []
-                for st_ in steps:
-                    for iss in st_['issues']:
-                        route_issues.append({**iss, 'step': st_['id'], 'where': f"{st_['class']}.{st_['method']}",
-                                             'file': st_['file'], 'abspath': st_['abspath']})
-                ctrl_file = dict(file=ci.file, abspath=ci.abspath, step=0, where=f'{ci.name}.{m["name"]}')
-                writes = any(op == 'W' for st_ in steps for op in st_['ops'].values()) or any(st_['layer'] == 'handler' for st_ in steps)
-                if is_public and verb in ('POST', 'PUT', 'PATCH', 'DELETE') and writes:
-                    route_issues.append({**make_issue('public-write', m['line'], f'[AllowAnonymous] [Http{verb.title()}] {m["name"]}'), **ctrl_file})
-                if body and not body.get('form') and 'ModelState' not in m['body']:
-                    route_issues.append({**make_issue('no-modelstate', m['line'], m['name']), **ctrl_file})
-                if not summary:
-                    route_issues.append({**make_issue('no-summary', m['line'], m['name']), **ctrl_file})
-                sev_order = {'alta': 0, 'media': 1, 'baixa': 2}
-                route_issues.sort(key=lambda x: sev_order[x['severity']])
-                types_used = []
-                if body and body.get('schema'):
-                    collect_types(body['schema'], types_used)
-                for qp in query_params:
-                    if qp.get('from') and qp['from'] not in types_used:
-                        types_used.append(base_name(qp['from']))
-                types_out = []
-                if response and response.get('schema'):
-                    collect_types(response['schema'], types_out)
-                routes.append({
-                    'id': f'{verb} {path_clean}#{ci.name}.{m["name"]}',
-                    'method': verb, 'path': path_clean, 'controller': cname, 'version': version,
-                    'action': m['name'], 'summary': summary, 'description': description,
-                    'public': is_public, 'deprecated': 'Obsolete' in m['attrs'],
-                    'pathParams': path_params, 'queryParams': query_params, 'headerParams': header_params,
-                    'body': body, 'response': response, 'returnType': ret,
-                    'flow': steps, 'explanation': explain(verb, path_clean, summary, steps, body, response, is_public),
-                    'file': ci.file, 'abspath': ci.abspath, 'line': m['line'], 'issues': route_issues,
-                    'typesIn': types_used, 'typesOut': types_out,
-                    'tableOps': merge_ops(steps), 'models': sorted({st_['model'] for st_ in steps if st_.get('model')}),
-                })
+                add_route(ci, m, verb, path, cname, version, summary, description,
+                          class_public or bool(PUBLIC_ATTR_RE.search(m['attrs'])))
+    for r in minimal.MinimalApi(proj, sys.modules[__name__]).routes():
+        vm = re.search(r'/v(\d+)(?:/|$)', r['path'], re.I)
+        add_route(r['ci'], r['m'], r['verb'], r['path'].replace('{version:apiVersion}', '1'), r['group'], f'v{vm.group(1)}' if vm else 'v1',
+                  r['summary'], r['description'], r['public'], r)
     return {
         'project': os.path.basename(os.path.dirname(os.path.abspath(root))) if os.path.basename(root) == 'src' else os.path.basename(os.path.abspath(root)),
         'stack': 'ASP.NET Core (C#)',
@@ -834,7 +1049,7 @@ def detect_servers(root):
     return urls
 
 
-LAYER_PT = {'controller': 'controller', 'appservice': 'serviço de aplicação', 'handler': 'handler de comando',
+LAYER_PT = {'controller': 'controller', 'endpoint': 'endpoint', 'appservice': 'serviço de aplicação', 'handler': 'handler de comando',
             'repository': 'repositório', 'service': 'serviço', 'other': 'componente'}
 
 
@@ -849,7 +1064,7 @@ def explain(verb, path, summary, steps, body, response, public):
     if steps:
         chain = []
         for s in steps:
-            if s['layer'] in ('controller',) and s['depth'] == 0:
+            if s['layer'] in ('controller', 'endpoint') and s['depth'] == 0:
                 continue
             lbl = f"{LAYER_PT.get(s['layer'], s['layer'])} `{s['class']}.{s['method']}`"
             if lbl not in chain:
@@ -859,7 +1074,7 @@ def explain(verb, path, summary, steps, body, response, public):
         tables = sorted({t for s in steps for t in s['tables']})
         if tables:
             parts.append('Tabelas envolvidas: ' + ', '.join(f'`{t}`' for t in tables[:12]) + '.')
-        writes = [s for s in steps if s['layer'] == 'handler']
+        writes = [s for s in steps if s['layer'] == 'handler' and not s.get('query')]
         if writes:
             parts.append('A gravação passa pelo mediator (padrão Command/Handler): ' + ', '.join(f"`{s['class']}`" for s in writes) + '.')
         nconds = sum(len(s['conditions']) for s in steps)

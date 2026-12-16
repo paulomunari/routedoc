@@ -22,7 +22,7 @@ O navegador abre em http://localhost:7777 (ou na próxima porta livre) com um gu
 Para o resumo por IA (opcional), clique em **✦ IA**, escolha um provedor, siga os 3 passos e use **Testar conexão**.
 
 ## Principais recursos
-- **Rotas explicadas** em linguagem simples, com entrada, saída, regras e fluxo até o banco (Controller → serviços → handlers → repositórios → tabelas).
+- **Rotas explicadas** em linguagem simples, com entrada, saída, regras e fluxo até o banco (controller ou minimal API → serviços → handlers → repositórios → tabelas).
 - **Problemas encontrados** por análise estática, com severidade, confiabilidade, trecho de código e correção sugerida; relatório em HTML/PDF, Markdown, CSV ou JSON.
 - **Mapa interligado** de grupos, classes, tabelas e tipos, com modo foco e modo diferenças.
 - **Cliente HTTP** recolhível, com ambientes, variáveis, encadeamento, histórico e cURL; exporta coleções Postman e Insomnia.

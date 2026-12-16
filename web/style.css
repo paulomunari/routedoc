@@ -102,7 +102,7 @@ tr:hover td{background:#ffffff04}
 .fstep.open .bd{display:block}
 .fstep::before{content:"";position:absolute;left:calc(var(--d)*18px - 11px);top:-8px;height:26px;width:10px;border-left:1px solid var(--line2);border-bottom:1px solid var(--line2);border-bottom-left-radius:6px;display:var(--conn,block)}
 .layer{font-size:9.5px;text-transform:uppercase;border-radius:4px;padding:1px 6px;font-weight:700;letter-spacing:.04em;flex:none}
-.L-controller{background:#8aa4ff22;color:#a8bbff}.L-appservice{background:#34c08a22;color:#5fd6a5}.L-handler{background:#f0a93b22;color:#f5bd65}
+.L-controller,.L-endpoint{background:#8aa4ff22;color:#a8bbff}.L-appservice{background:#34c08a22;color:#5fd6a5}.L-handler{background:#f0a93b22;color:#f5bd65}
 .L-repository{background:#b083f022;color:#c8a6ff}.L-service,.L-other{background:#ffffff12;color:var(--muted)}
 .cond{font-size:12.5px;margin:4px 0;padding:3px 0 3px 10px;border-left:2px solid var(--line2)}
 .lbl{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin:10px 0 4px;font-weight:600}

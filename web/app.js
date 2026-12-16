@@ -299,7 +299,7 @@ function renderDash() {
   const complex = [...R].map(r => ({ r, score: r.flow.length + r.flow.reduce((n, s) => n + s.conditions.length, 0) })).sort((a, b) => b.score - a.score).slice(0, 8);
   const byFile = {}; ISSUES.filter(i => i.severity !== 'baixa').forEach(i => (byFile[i.file] ??= { n: 0, abs: i.abspath, a: 0 }, byFile[i.file].n++, i.severity === 'alta' && byFile[i.file].a++));
   const files = Object.entries(byFile).sort((a, b) => b[1].a - a[1].a || b[1].n - a[1].n).slice(0, 8);
-  const pub = R.filter(r => r.public).length, writes = R.filter(r => Object.values(r.tableOps).includes('W') || r.flow.some(s => s.layer === 'handler')).length;
+  const pub = R.filter(r => r.public).length, writes = R.filter(r => Object.values(r.tableOps).includes('W') || r.flow.some(s => s.layer === 'handler' && !s.query)).length;
   const healthy = R.filter(r => worst(r) > 1).length;
   const score = Math.round(healthy / Math.max(1, R.length) * 100);
   $('#main').innerHTML = `<section class="center"><div class="pad wide">
@@ -467,7 +467,7 @@ function humanFlow(r) {
     const ops = Object.entries(s.ops).map(([t, op]) => `<span class="chip"><span class="op ${op}">${op === 'W' ? 'grava' : 'lê'}</span>${esc(t)}</span>`).join(' ');
     const rules = s.conditions.length ? `<span class="dim small"> · ${s.conditions.length} regra(s)</span>` : '';
     const bad = s.issues.filter(i => i.severity !== 'baixa').map(i => `<span class="dot ${i.severity}" data-tip="${esc(i.title)}"></span>`).join('');
-    return `<li style="margin-left:${(s.depth - 1) * 16}px"><span class="layer L-${s.layer}">${esc(s.layer)}</span> <b>${verbOf(s.method)}</b> <span class="muted">${esc(words(s.method))}</span> <span class="mono small dim">${esc(s.class.split(' (')[0])}</span> ${ops}${rules}${bad}</li>`;
+    return `<li style="margin-left:${(s.depth - 1) * 16}px"><span class="layer L-${s.layer}">${esc(s.layer)}</span> <b>${s.query ? 'Responde à consulta' : verbOf(s.method)}</b> <span class="muted">${esc(words(s.method))}</span> <span class="mono small dim">${esc(s.class.split(' (')[0])}</span> ${ops}${rules}${bad}</li>`;
   });
   const fails = [];
   r.flow.forEach(s => s.conditions.forEach(c => { if (/return|throw|AddError|Notif|BadRequest|NotFound|Unauthorized/i.test(c.action)) fails.push({ c, s }) }));
@@ -476,7 +476,7 @@ function humanFlow(r) {
   const req = r.body?.schema?.properties?.filter(p => p.rules.includes('obrigatório')).map(p => p.name) || [];
   const act = { GET: 'Consulta', POST: 'Cria ou processa', PUT: 'Atualiza', PATCH: 'Atualiza em parte', DELETE: 'Remove' }[r.method] || 'Executa';
   return `<div class="card lucid">
-    <div class="lq"><span class="lk">Em uma frase</span><div><span translate="no">${esc(r.summary || `${act} ${words(r.controller)}.`)}</span> ${r.public ? '<span class="chip pub">não precisa de token</span>' : '<span class="chip prot">exige token e conexão</span>'}</div></div>
+    <div class="lq"><span class="lk">Em uma frase</span><div>${r.summary ? `<span translate="no">${esc(r.summary)}</span>` : `<span>${act}</span> <span translate="no">${esc(words(r.controller))}</span>.`} ${r.public ? '<span class="chip pub">não precisa de token</span>' : '<span class="chip prot">exige token e conexão</span>'}</div></div>
     <div class="lq"><span class="lk">Você envia</span><div>${[r.pathParams.length ? `na URL: ${r.pathParams.map(p => `<code>${esc(p.name)}</code>`).join(', ')}` : '', r.queryParams.length ? `na query: ${r.queryParams.slice(0, 8).map(p => `<code>${esc(p.name)}</code>`).join(', ')}${r.queryParams.length > 8 ? '…' : ''}` : '', r.body ? `no corpo: ${ylink(r.body.type)}${req.length ? ` (obrigatórios: ${req.map(x => `<code>${esc(x)}</code>`).join(', ')})` : ''}` : ''].filter(Boolean).join(' · ') || '<span class="muted">nada além dos cabeçalhos</span>'}</div></div>
     ${lines.length ? `<div class="lq"><span class="lk">O que acontece</span><ol class="hflow">${lines.join('')}</ol></div>` : ''}
     ${reads.length || writes.length ? `<div class="lq"><span class="lk">Dados</span><div>${writes.length ? `<b style="color:var(--write)">Grava</b> em ${writes.map(tlink).join(' ')} ` : ''}${reads.length ? `<b style="color:var(--read)">Lê</b> de ${reads.map(tlink).join(' ')}` : ''}</div></div>` : ''}
@@ -1879,7 +1879,7 @@ const RULE_TX = {
     'missing-return': ['Result discarded (missing return)', 'The `if` detects the error but does not stop the flow: execution continues as if it were valid.'],
     'empty-catch': ['Swallowed exception (empty catch)', 'Errors are silenced; the caller gets an apparent success and the problem never shows up in the logs.'],
     'sql-injection': ['SQL built with concatenation/interpolation', 'Values go straight into the SQL string: risk of SQL injection and of errors with quotes/accents.'],
-    'public-write': ['Public route that changes data', 'The route is marked as public and writes/changes data without requiring a token.'],
+    'public-write': ['Public route that changes data', 'The route is open (marked as public or, in a minimal API, without `RequireAuthorization`) and writes/changes data without requiring a token.'],
     'async-void': ['`async void`', 'Exceptions in `async void` crash the process and cannot be awaited.'],
     'blocking-async': ['Synchronous blocking in async code', '`.Result`/`.Wait()` block the thread and can cause deadlocks and lower throughput.'],
     'n-plus-one': ['Database query inside a loop (N+1)', 'A repository is called on every iteration: many database round trips for large lists.'],
@@ -1888,13 +1888,13 @@ const RULE_TX = {
     'throw-ex': ['`throw ex;` loses the stack trace', 'Use `throw;` to rethrow and keep the origin.'],
     'generic-exception': ['Generic exception', '`throw new Exception(...)`/`throw new(...)` makes it hard to handle specific errors.'],
     'async-no-await': ['`async` without `await`', 'The method is `async` but awaits nothing: needless overhead and warning CS1998.'],
-    'no-summary': ['Route without a Swagger description', '`[SwaggerOperation]` with a summary is missing.'],
+    'no-summary': ['Route without a Swagger description', '`[SwaggerOperation]` with a summary is missing (or `.WithSummary(...)` in a minimal API).'],
   },
   es: {
     'missing-return': ['Resultado descartado (falta return)', 'El `if` detecta el error pero no interrumpe el flujo: la ejecución sigue como si fuera válido.'],
     'empty-catch': ['Excepción silenciada (catch vacío)', 'Los errores se silencian; quien llama recibe un éxito aparente y el problema no aparece en los logs.'],
     'sql-injection': ['SQL armado con concatenación/interpolación', 'Los valores entran directo en el SQL: riesgo de inyección SQL y de errores con comillas/acentos.'],
-    'public-write': ['Ruta pública que modifica datos', 'La ruta está marcada como pública y graba/modifica datos sin exigir token.'],
+    'public-write': ['Ruta pública que modifica datos', 'La ruta está abierta (marcada como pública o, en una minimal API, sin `RequireAuthorization`) y graba/modifica datos sin exigir token.'],
     'async-void': ['`async void`', 'Las excepciones en `async void` tumban el proceso y no se pueden esperar.'],
     'blocking-async': ['Bloqueo síncrono en código asíncrono', '`.Result`/`.Wait()` bloquean el hilo y pueden causar deadlock y menor rendimiento.'],
     'n-plus-one': ['Consulta a la base dentro de un bucle (N+1)', 'Se llama a un repositorio en cada iteración: muchas idas a la base con listas grandes.'],
@@ -1903,7 +1903,7 @@ const RULE_TX = {
     'throw-ex': ['`throw ex;` pierde el stack trace', 'Usa `throw;` para relanzar y conservar el origen.'],
     'generic-exception': ['Excepción genérica', '`throw new Exception(...)`/`throw new(...)` dificulta tratar errores específicos.'],
     'async-no-await': ['`async` sin `await`', 'El método es `async` pero no espera nada: sobrecarga innecesaria y aviso CS1998.'],
-    'no-summary': ['Ruta sin descripción en Swagger', 'Falta `[SwaggerOperation]` con resumen.'],
+    'no-summary': ['Ruta sin descripción en Swagger', 'Falta `[SwaggerOperation]` con resumen (o `.WithSummary(...)` en una minimal API).'],
   },
 };
 function localizeIssues(d) {
@@ -2464,6 +2464,9 @@ Object.assign(EN, {
  "Remover passo": "Remove step",
  "rota não existe mais ({0})": "route no longer exists ({0})",
  "# campo(s)": "# field(s)",
+ "Consulta": "Reads",
+ "Remove": "Deletes",
+ "Responde à consulta": "Answers the query",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Add routes above. Order matters: a step can capture a value (e.g. token, id) for the next ones.",
  "Monte roteiros com as rotas da API, rode tudo de uma vez e veja o que passou ou falhou.": "Build scripts with the API routes, run everything at once and see what passed or failed.",
  "Os exemplos de corpo, parâmetros e autenticação já vêm do código.": "Body, parameter and authentication examples already come from the code.",
@@ -2894,6 +2897,9 @@ Object.assign(ES, {
  "Remover passo": "Quitar paso",
  "rota não existe mais ({0})": "la ruta ya no existe ({0})",
  "# campo(s)": "# campo(s)",
+ "Consulta": "Consulta",
+ "Remove": "Elimina",
+ "Responde à consulta": "Responde a la consulta",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Agrega rutas arriba. El orden importa: un paso puede capturar un valor (ej.: token, id) para los siguientes.",
  "Monte roteiros com as rotas da API, rode tudo de uma vez e veja o que passou ou falhou.": "Arma guiones con las rutas de la API, ejecuta todo de una vez y mira qué pasó o falló.",
  "Os exemplos de corpo, parâmetros e autenticação já vêm do código.": "Los ejemplos de cuerpo, parámetros y autenticación ya vienen del código.",
