@@ -1,0 +1,34 @@
+# Exemplo: rodar um roteiro do RouteDoc no pipeline da SUA API (GitHub Actions).
+# 1. Na aba Testes, exporte o roteiro em "Relatório > Roteiro para CI" e salve no repositório da API
+#    (ex.: testes/routedoc-ci-fumaca.json).
+# 2. Copie este arquivo para .github/workflows/ do repositório da API e ajuste a URL e os segredos.
+name: Testes de API (RouteDoc)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Baixa o RouteDoc
+        run: curl -sL https://github.com/paulomunari/routedoc/releases/latest/download/RouteDoc.zip -o rd.zip && unzip -q rd.zip
+      - name: Roda o roteiro
+        env:
+          RD_TOKEN: ${{ secrets.API_TOKEN }}   # vira {{token}} no roteiro
+        run: >
+          python RouteDoc/routedoc.py test testes/routedoc-ci-fumaca.json
+          --var baseUrl=https://api-homologacao.exemplo.com
+          --junit resultado.xml
+      - name: Publica o relatório
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultado-routedoc
+          path: resultado.xml

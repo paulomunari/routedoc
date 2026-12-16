@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RouteDoc</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0d0f14">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand" title="RouteDoc: sua API explicada"><img src="logo.svg" class="logoimg" alt=""><span class="wordmark"><span>Route<b>Doc</b></span><small>sua API explicada</small></span></div>
+  <div class="projsel"><select id="projSel" title="Projeto"></select><button class="ghost icon" id="projAdd" title="Adicionar projeto (pasta ou link)">＋</button></div>
+  <nav id="nav">
+    <button data-v="dash">Painel</button>
+    <button data-v="routes">Rotas <span class="cnt" id="cRoutes"></span></button>
+    <button data-v="map">Mapa</button>
+    <button data-v="issues">Problemas <span class="cnt hi" id="cIssues"></span></button>
+    <button data-v="tables">Tabelas <span class="cnt" id="cTables"></span></button>
+    <button data-v="types">Tipos <span class="cnt" id="cTypes"></span></button>
+    <button data-v="tests">Testes</button>
+    <button data-v="versions">Versões</button>
+  </nav>
+  <span class="sp"></span>
+  <button class="ghost icon" id="helpBtn" title="Como usar (?)" aria-label="Como usar">?</button>
+  <button class="ghost icon" id="moreBtn" title="Mais opções">⋯</button>
+  <div class="htools" id="htools">
+  <span class="meta" id="meta"></span>
+  <input id="gsearch" placeholder="Buscar tudo…  ( / )" autocomplete="off">
+  <select id="envSel" title="Ambiente"></select>
+  <button class="ghost" id="envEdit">Ambientes</button>
+  <button class="ghost" id="dbEdit" title="Conexão com banco de teste">🗄 Banco</button>
+  <button class="ghost" id="aiEdit" title="Resumo por IA">✦ IA</button>
+  <div class="lg" id="langSel" role="group" aria-label="Idioma"><button type="button" data-l="pt" lang="pt-BR" title="Português"><svg viewBox="0 0 20 14" aria-hidden="true"><rect width="20" height="14" fill="#009c3b"/><path d="M10 1.6 18.2 7 10 12.4 1.8 7z" fill="#ffdf00"/><circle cx="10" cy="7" r="3.3" fill="#002776"/><path d="M6.8 6.3c2.2-.5 4.5-.2 6.4.9" stroke="#fff" stroke-width=".7" fill="none"/></svg><span>PT</span></button><button type="button" data-l="en" lang="en" title="English"><svg viewBox="0 0 20 14" aria-hidden="true"><rect width="20" height="14" fill="#fff"/><path d="M0 0h20v1.08H0zM0 2.15h20v1.08H0zM0 4.3h20v1.08H0zM0 6.46h20v1.08H0zM0 8.62h20v1.08H0zM0 10.77h20v1.08H0zM0 12.92h20V14H0z" fill="#b22234"/><rect width="8.5" height="7.54" fill="#3c3b6e"/></svg><span>EN</span></button><button type="button" data-l="es" lang="es" title="Español"><svg viewBox="0 0 20 14" aria-hidden="true"><rect width="20" height="14" fill="#aa151b"/><rect y="3.5" width="20" height="7" fill="#f1bf00"/></svg><span>ES</span></button></div>
+  <button class="tg" id="themeBtn" type="button" title="Tema claro/escuro" aria-label="Alternar tema claro e escuro"><svg class="sol" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg><svg class="lua" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+  </div>
+</header>
+<div id="gresults" class="gresults"></div>
+<div id="viewtip" class="viewtip" translate="no" hidden></div>
+<main id="main"><div class="empty"><span class="spinner"></span> Carregando…</div></main>
+
+<dialog id="projDlg">
+  <h3>Adicionar projeto</h3>
+  <div class="seg" id="projMode"><button data-m="folder" class="on">📁 Pasta do código</button><button data-m="url">🔗 Link da API</button><button data-m="file">📄 Arquivo Swagger</button></div>
+  <div id="projFolder">
+    <p class="small muted">Escolha a pasta do projeto. C#/ASP.NET Core é analisado a fundo (fluxo, tabelas, problemas); uma pasta com <code>openapi.json</code> também serve.</p>
+    <div class="row"><input id="projPath" style="flex:1" placeholder="C:\caminho\do\projeto"><button id="projUp" title="Pasta acima">↑</button></div>
+    <div class="fsbox" id="fsList"></div>
+    <div id="apiList"></div>
+  </div>
+  <div id="projFile" style="display:none">
+    <p class="small muted">Sem acesso ao código ou à rede? Envie o <code>swagger.json</code> (ou <code>openapi.json</code>). Arquivos grandes também funcionam.</p>
+    <input type="file" id="projSpecFile" accept=".json,application/json">
+    <div class="small" id="projFileInfo" style="margin-top:8px"></div>
+    <details style="margin-top:8px"><summary class="small">ou cole o conteúdo do JSON</summary><textarea id="projSpec" rows="5" style="width:100%;margin-top:8px" placeholder="{ &quot;openapi&quot;: &quot;3.0.0&quot;, ... }"></textarea></details>
+  </div>
+  <div id="projUrl" style="display:none">
+    <p class="small muted">Cole o endereço que você abre no navegador para ver o Swagger, o link do JSON ou só a raiz da API. O RouteDoc acha o documento sozinho, em qualquer linguagem.</p>
+    <input id="projLink" style="width:100%" placeholder="https://localhost:7001/swagger/index.html">
+    <div id="projDocs"></div>
+  </div>
+  <div class="row"><label style="width:60px">Nome</label><input id="projName" style="flex:1" placeholder="(automático)"></div>
+  <div class="small" id="projErr" style="color:var(--alta)"></div>
+  <div class="row end"><button id="projRemove" class="ghost" style="margin-right:auto">Remover projeto atual</button><button id="projCancel">Cancelar</button><button class="primary" id="projOk">Abrir</button></div>
+</dialog>
+
+<dialog id="pmDlg">
+  <h3>Projetos</h3>
+  <p class="small muted">Projetos que o RouteDoc acompanha. Remover só tira da lista: nenhum arquivo é apagado.</p>
+  <div id="pmList" class="pmlist"></div>
+  <div class="row end"><button id="pmAdd" style="margin-right:auto">＋ Adicionar projeto</button><button class="primary" id="pmClose">Fechar</button></div>
+</dialog>
+
+<dialog id="envDlg">
+  <h3>Ambientes</h3>
+  <p class="muted small">Use <code>{{variavel}}</code> na URL, nos cabeçalhos e no corpo. Os cabeçalhos globais vão em toda requisição.</p>
+  <div class="row"><select id="envDlgSel"></select><button id="envNew">+ Novo</button><button id="envDup">Duplicar</button><button id="envDel">Excluir</button></div>
+  <div class="row"><label style="width:90px">Nome</label><input id="envName" style="flex:1"></div>
+  <h4>Variáveis</h4><div id="envVars"></div><button class="small" id="envAddVar">+ variável</button>
+  <h4>Cabeçalhos globais</h4><div id="envHdrs"></div><button class="small" id="envAddHdr">+ cabeçalho</button>
+  <div class="row end"><button class="primary" id="envClose">Fechar</button></div>
+</dialog>
+
+<dialog id="helpDlg" class="wide">
+  <h3 id="helpTitle">Como usar o RouteDoc</h3>
+  <div id="helpBody"></div>
+  <div class="row end"><label class="small muted" style="margin-right:auto"><input type="checkbox" id="helpAuto"> <span id="helpAutoTxt">mostrar ao abrir</span></label><button class="primary" id="helpOk">Entendi</button></div>
+</dialog>
+<dialog id="aiDlg" class="wide">
+  <h3>Resumo por IA</h3>
+  <p class="small muted">Opcional. Explica cada rota em texto simples. Escolha onde a IA vai rodar:</p>
+  <div class="aiopts" id="aiPresets"></div>
+  <div class="aisteps" id="aiSteps"></div>
+  <div class="row" id="aiKeyRow"><label style="width:70px">Chave</label><input id="aiKey" type="password" autocomplete="off" style="flex:1"></div>
+  <div class="row"><label style="width:70px">Modelo</label><input id="aiModel" style="flex:1"><select id="aiModels" style="flex:1"></select></div>
+  <details class="small"><summary>Avançado: endereço do provedor</summary><div class="row"><input id="aiUrl" style="flex:1"></div></details>
+  <div id="aiMsg"></div>
+  <div class="row end"><button id="aiTest" style="margin-right:auto">Testar conexão</button><button id="aiCancel">Cancelar</button><button class="primary" id="aiSave">Salvar</button></div>
+</dialog>
+<dialog id="dbDlg">
+  <h3>Banco de teste</h3>
+  <p class="small muted">Conecte um banco de <b>teste/homologação</b> para conferir dados e colunas. Só consultas de leitura são permitidas e tudo é desfeito no fim (rollback). Prefira um usuário só-leitura.</p>
+  <div class="row"><label style="width:96px">Colar string</label><input id="dbConnStr" style="flex:1" placeholder="Server=...;Database=...;User Id=...;Password=...  ou  mysql://user:senha@host:3306/banco"></div>
+  <div class="fgrid2">
+    <label>Tipo<select id="dbType"></select></label>
+    <label>Host<input id="dbHost" placeholder="localhost"></label>
+    <label>Porta<input id="dbPort" type="number"></label>
+    <label>Banco / arquivo<input id="dbName"></label>
+    <label>Usuário<input id="dbUser"></label>
+    <label>Senha<input id="dbPass" type="password" placeholder="(mantida se vazio)"></label>
+    <label>Máx. linhas<input id="dbMax" type="number" value="200"></label>
+  </div>
+  <div id="dbDriver" class="small"></div>
+  <div id="dbMsg" class="small" style="margin-top:6px"></div>
+  <div class="row end"><button id="dbRemove" class="ghost" style="margin-right:auto">Remover conexão</button><button id="dbTest">Testar</button><button id="dbCancel">Fechar</button><button class="primary" id="dbSave">Salvar</button></div>
+</dialog>
+<div class="tip" id="tip"></div>
+<div class="toast" id="toast"></div>
+<script src="graph.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
