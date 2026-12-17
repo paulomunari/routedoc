@@ -1404,6 +1404,19 @@ window.openProjManager = openProjManager;
 /* =================== TOPO COMPACTO =================== */
 $('#moreBtn').onclick = e => { e.stopPropagation(); $('#htools').classList.toggle('open') };
 document.addEventListener('click', e => { if (!e.target.closest('#htools')) $('#htools').classList.remove('open') });
+// compacta a barra em etapas até caber: o espaço depende do idioma, dos contadores e do nome do banco, não só da janela
+const topo = $('header'), ETAPAS = ['topo-justo', 'topo-menu', 'topo-curto', 'topo-minimo'];
+function ajustaTopo() {
+  topo.classList.remove(...ETAPAS);
+  if (innerWidth <= 860) return topo.classList.add(...ETAPAS);  // no celular o menu vai para a segunda linha
+  const fim = () => Math.max(...[...topo.children, ...(topo.classList.contains('topo-menu') ? [] : $('#htools').children)]
+    .filter(e => e.id !== 'htools').map(e => e.getBoundingClientRect().right));
+  for (const e of ETAPAS) { if (fim() <= topo.clientWidth - 12) break; topo.classList.add(e) }
+}
+new ResizeObserver(ajustaTopo).observe(topo);
+new MutationObserver(ajustaTopo).observe(topo, { childList: true, characterData: true, subtree: true });
+document.fonts?.ready.then(ajustaTopo);
+ajustaTopo();
 
 /* =================== TESTES AUTOMÁTICOS =================== */
 let SUITES = null, SUITE = null, TRES = {}, TSEL = null, TRUNNING = false;
@@ -1437,7 +1450,7 @@ async function renderTests() {
       <span class="tnum">${x ? (x.state === 'pass' ? '✓' : x.state === 'fail' ? '✗' : '–') : i + 1}</span>
       ${r ? `<span class="m ${r.method}">${r.method}</span><span class="mono small tpath">${esc(r.path)}</span>` : `<span class="diff-miss small">rota não existe mais (${esc(st.rid)})</span>`}
       <span class="sp"></span>${x?.status ? `<span class="st ${x.status < 400 ? 'ok' : 'bad'}">${x.status}</span><span class="small dim">${x.ms} ms</span>` : ''}
-      <span class="small muted texp">espera ${esc(st.expect.status)}${st.expect.has.length ? ` · ${st.expect.has.length} campo(s)` : ''}${st.captures.length ? ` · captura ${st.captures.map(c => '{{' + esc(c.v) + '}}').join(' ')}` : ''}</span>
+      <span class="small muted texp">espera ${esc(st.expect.status)}${st.expect.has.length ? ` · ${st.expect.has.length} ${st.expect.has.length === 1 ? 'campo' : 'campos'}` : ''}${st.captures.length ? ` · captura ${st.captures.map(c => '{{' + esc(c.v) + '}}').join(' ')}` : ''}</span>
       <button class="small ghost" data-up="${i}" title="Subir">↑</button><button class="small ghost danger" data-rm="${i}" title="Remover passo">✕</button></div>`
   }).join('') || '<div class="empty small">Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.</div>'}</div>
     <div id="tDetail"></div>` : `<div class="empty"><h2>Testes automáticos</h2><p class="muted">Monte roteiros com as rotas da API, rode tudo de uma vez e veja o que passou ou falhou.<br>Os exemplos de corpo, parâmetros e autenticação já vêm do código.</p><button class="primary" onclick="document.getElementById('tSmoke').click()">⚡ Gerar roteiro de fumaça</button></div>`}
@@ -2463,10 +2476,11 @@ Object.assign(EN, {
  "uma linha por passo": "one line per step",
  "Remover passo": "Remove step",
  "rota não existe mais ({0})": "route no longer exists ({0})",
- "# campo(s)": "# field(s)",
+ "# campo": "# field",
  "Consulta": "Reads",
  "Remove": "Deletes",
  "Responde à consulta": "Answers the query",
+ "# campos": "# fields",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Add routes above. Order matters: a step can capture a value (e.g. token, id) for the next ones.",
  "Monte roteiros com as rotas da API, rode tudo de uma vez e veja o que passou ou falhou.": "Build scripts with the API routes, run everything at once and see what passed or failed.",
  "Os exemplos de corpo, parâmetros e autenticação já vêm do código.": "Body, parameter and authentication examples already come from the code.",
@@ -2896,10 +2910,11 @@ Object.assign(ES, {
  "uma linha por passo": "una línea por paso",
  "Remover passo": "Quitar paso",
  "rota não existe mais ({0})": "la ruta ya no existe ({0})",
- "# campo(s)": "# campo(s)",
+ "# campo": "# campo",
  "Consulta": "Consulta",
  "Remove": "Elimina",
  "Responde à consulta": "Responde a la consulta",
+ "# campos": "# campos",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Agrega rutas arriba. El orden importa: un paso puede capturar un valor (ej.: token, id) para los siguientes.",
  "Monte roteiros com as rotas da API, rode tudo de uma vez e veja o que passou ou falhou.": "Arma guiones con las rutas de la API, ejecuta todo de una vez y mira qué pasó o falló.",
  "Os exemplos de corpo, parâmetros e autenticação já vêm do código.": "Los ejemplos de cuerpo, parámetros y autenticación ya vienen del código.",

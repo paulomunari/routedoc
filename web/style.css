@@ -309,7 +309,7 @@ input[type=range]{height:auto;padding:0;border:0;background:none;accent-color:va
 .welcome .logoimg{width:72px;height:72px;border-radius:20px}
 header button,header select{white-space:nowrap}
 .meta{display:none}
-@media (min-width:1800px){.meta{display:block}}
+.htools .meta{display:block}
 #gsearch{width:190px}
 
 .det{display:flex;flex-direction:column;gap:5px;margin:8px 0}
@@ -372,8 +372,6 @@ header nav{flex:none}
 #gsearch{width:170px}
 #envSel{max-width:150px}
 header .ghost{padding:0 9px}
-@media (max-width:1500px){#gsearch{width:130px}}
-@media (max-width:1700px){#envEdit{font-size:0;width:32px;padding:0}#envEdit::before{content:"⚙";font-size:14px}nav button{padding:0 9px}}
 
 /* ---------- v6: identidade ---------- */
 :root{--grad:linear-gradient(135deg,#4f6bff,#8b5cf6 55%,#c026d3)}
@@ -388,19 +386,22 @@ header .ghost{padding:0 9px}
 .htools{display:flex;align-items:center;gap:8px;min-width:0}
 #moreBtn{display:none}
 header{position:relative}
-@media (max-width:1700px){
-  #moreBtn{display:inline-flex}
-  .htools{display:none;position:absolute;right:10px;top:calc(100% + 6px);flex-direction:column;align-items:stretch;gap:8px;padding:10px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;box-shadow:0 14px 34px #0008;z-index:40;width:260px}
-  .htools.open{display:flex}
-  .htools>*{width:100%!important;max-width:none!important}
-  .htools .meta{display:block;font-size:11px;color:var(--muted)}
-  #envEdit{font-size:inherit;width:auto}#envEdit::before{content:none}
-  .htools #langSel button{flex:1;justify-content:center;padding:8px 6px}
-  .htools #langSel span{display:inline}
-  .htools #themeBtn.tg{width:100%!important;height:36px}
-}
-@media (max-width:1100px){nav .cnt{display:none}.wordmark small{display:none}}
-@media (max-width:900px){.wordmark{display:none}nav button{padding:0 7px;font-size:12.5px}}
+/* as etapas topo-justo, topo-menu, topo-curto e topo-minimo são ligadas pelo ajustaTopo() do app.js, só quando a barra não cabe */
+header>*,.htools>*{flex:none}
+header .sp{flex:1}
+header.topo-justo .wordmark small,header.topo-justo .htools .meta{display:none}
+header.topo-justo #gsearch{width:130px}
+header.topo-justo nav button{padding:0 9px}
+header.topo-menu #moreBtn{display:inline-flex}
+header.topo-menu .htools{display:none;position:absolute;right:10px;top:calc(100% + 6px);flex-direction:column;align-items:stretch;gap:8px;padding:10px;background:var(--panel);border:1px solid var(--line2);border-radius:12px;box-shadow:0 14px 34px #0008;z-index:40;width:260px}
+header.topo-menu .htools.open{display:flex}
+header.topo-menu .htools>*{width:100%!important;max-width:none!important}
+header.topo-menu .htools .meta{display:block;font-size:11px;color:var(--muted)}
+header.topo-menu .htools #langSel button{flex:1;justify-content:center;padding:8px 6px}
+header.topo-menu .htools #langSel span{display:inline}
+header.topo-menu .htools #themeBtn.tg{width:100%!important;height:36px}
+header.topo-curto nav .cnt{display:none}
+header.topo-minimo .wordmark{display:none}header.topo-minimo nav button{padding:0 7px;font-size:12.5px}
 
 /* ---------- confiabilidade e explicação ---------- */
 .conf{font-size:10.5px;font-weight:600;border-radius:999px;padding:1px 8px;border:1px solid;cursor:help;white-space:nowrap}
@@ -515,5 +516,19 @@ code.cmd{display:block;margin-top:4px;padding:6px 10px;border-radius:8px;user-se
 .hbar .seg{margin:0;padding:0;border:0}
 .grid2>.card{margin-top:0}
 .wordmark small{white-space:nowrap}
-@media (max-width:1850px){.wordmark small{display:none}#gsearch{width:130px}}
-@media (max-width:820px){header{flex-wrap:wrap;height:auto;padding:8px 12px 0}header nav{order:9;flex:1 0 100%;height:40px;overflow-x:auto;scrollbar-width:none}}
+@media (max-width:860px){header{flex-wrap:wrap;height:auto;padding:8px 12px 0}header nav{order:9;flex:1 0 100%;height:40px;overflow-x:auto;scrollbar-width:none}}
+
+/* janela estreita: os botões da barra passam para a linha de baixo em vez de quebrar ou sair da tela */
+.toolbar{flex-wrap:wrap}
+.toolbar button{white-space:nowrap;flex:none}
+.toolbar>input,.toolbar>h2{min-width:0}
+.toolbar .titleinput{flex:1 1 130px;width:130px;padding-left:2px;padding-right:2px;text-overflow:ellipsis}.toolbar .titleinput+.sp{display:none}
+@media (max-width:700px){
+  main{flex-direction:column}
+  .side{width:100%;max-height:45%;border-right:0;border-bottom:1px solid var(--line);overflow:hidden auto}
+  .side .list{flex:none;overflow:visible;padding-bottom:6px}
+  .client,.client.off{width:100%;max-width:none;min-width:0;max-height:50%;border-left:0;border-top:1px solid var(--line)}
+  .client .cexp{writing-mode:horizontal-tb;transform:none;width:100%;height:40px;padding:0}
+  .pad{padding:16px 14px 40px}
+  .tstep{flex-wrap:wrap}.tstep .texp{white-space:normal}
+}
