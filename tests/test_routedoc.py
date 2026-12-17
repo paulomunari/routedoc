@@ -572,6 +572,34 @@ class MudancaNoCodigo(unittest.TestCase):
             self.assertLess(len(p.get(wait=False)['routes']), n)
 
 
+class ReleituraParcial(unittest.TestCase):
+    def test_resultado_igual_ao_de_ler_tudo_de_novo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = os.path.join(tmp, 'api')
+            shutil.copytree(EXEMPLO, pasta)
+            antes = len(csharp.scan(pasta)['routes'])
+            alvo = next(os.path.join(d, 'ProdutosController.cs') for d, _, fs in os.walk(pasta) if 'ProdutosController.cs' in fs)
+
+            def confere():
+                parcial = csharp.scan(pasta)
+                csharp.forget(pasta)
+                self.assertEqual(parcial, csharp.scan(pasta))
+                return parcial['routes']
+
+            with open(alvo, encoding='utf-8') as f:
+                texto = f.read()
+            with open(alvo, 'w', encoding='utf-8') as f:
+                f.write(texto.replace('[HttpGet', '[HttpPatch', 1))
+            self.assertIn('PATCH', {r['method'] for r in confere()})
+            with open(os.path.join(pasta, 'Novo.cs'), 'w', encoding='utf-8') as f:
+                f.write('[Route("novo")] public class NovoController : ControllerBase { [HttpGet] public IActionResult Ver() { return Ok(); } }')
+            self.assertEqual(len(confere()), antes + 1)
+            os.remove(alvo)
+            self.assertLess(len(confere()), antes)
+            csharp.forget(pasta)
+            self.assertNotIn(os.path.abspath(pasta), csharp.FILE_CACHE)
+
+
 class ConfiguracaoIA(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

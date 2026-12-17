@@ -58,18 +58,26 @@ def detect_folder(src):
 
 
 def signature(src):
-    total, latest = 0, 0.0
-    for dp, dns, fns in os.walk(src):
-        dns[:] = [d for d in dns if d not in SKIP]
-        for f in fns:
-            if f.endswith(('.cs', '.json')):
-                try:
-                    st = os.stat(os.path.join(dp, f))
-                except OSError:
-                    continue
-                total += 1
-                latest = max(latest, st.st_mtime)
-    return f'{total}-{latest:.0f}'
+    """Muda quando algum .cs ou .json é criado, apagado ou salvo."""
+    total, latest, size, stack = 0, 0, 0, [src]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_dir():
+                    if e.name not in SKIP and not (e.is_symlink() or (hasattr(e, 'is_junction') and e.is_junction())):
+                        stack.append(e.path)
+                elif e.name.endswith(('.cs', '.json')):
+                    st = e.stat()  # no Windows já vem com a listagem, sem abrir o arquivo
+                    total += 1
+                    latest = max(latest, st.st_mtime_ns)
+                    size += st.st_size
+            except OSError:
+                continue
+    return f'{total}-{latest}-{size}'
 
 
 URL_TTL = 300        # segundos até conferir de novo um Swagger online
@@ -321,6 +329,9 @@ class Registry:
         with self.lock:
             p = self.projects.pop(pid, None)
             self.save()
+            if p and p.kind == 'folder' and all(x.source != p.source for x in self.projects.values()):
+                from adapters import csharp
+                csharp.forget(p.source)
             if p and os.path.exists(p._cache_path()):
                 os.remove(p._cache_path())
 

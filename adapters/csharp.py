@@ -166,6 +166,91 @@ class ClassInfo:
         return bisect.bisect_right(self.nls, self.off + body_pos) + 1
 
 
+FILE_CACHE = {}  # pasta -> {arquivo: (data e tamanho, o que foi lido)}
+
+
+def is_link(e):
+    """Atalho de pasta (symlink ou junction): não é seguido, para não dar voltas."""
+    return e.is_symlink() or (hasattr(e, 'is_junction') and e.is_junction())
+
+
+def forget(root):
+    """Libera a memória de uma pasta que saiu da lista."""
+    FILE_CACHE.pop(os.path.abspath(root), None)
+
+
+def cs_files(root):
+    """Arquivos .cs da pasta, com data e tamanho. O scandir já traz os dois no Windows, sem abrir cada arquivo."""
+    stack = [root]
+    while stack:
+        dirs = []
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_dir():
+                    if e.name not in SKIP_DIRS and not e.name.startswith('.') and not is_link(e):
+                        dirs.append(e.path)
+                elif e.name.endswith('.cs'):
+                    st = e.stat()
+                    yield e.path, (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+        stack.extend(reversed(dirs))
+
+
+def read_file(path, root):
+    """Tudo o que a análise precisa de um arquivo, sem depender dos outros."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    try:
+        raw = data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raw = data.decode('cp1252', errors='replace')
+    nls = [m.start() for m in re.finditer('\n', raw)]
+    src = strip_comments(raw)
+    rel = os.path.relpath(path, root).replace('\\', '/')
+    ns_m = re.search(r'namespace\s+([\w.]+)', src)
+    ns = ns_m.group(1) if ns_m else ''
+    out = {'classes': [], 'requests': [], 'consts': {}, 'const_exprs': {},
+           'handlers': [m.groups() for m in DI_HANDLER_RE.finditer(src)],
+           'di': [x for x in ((base_name(m.group(1)), base_name(m.group(2))) for m in DI_RE.finditer(src)) if x[0] != 'IRequestHandler'],
+           'services': {m.group(1) for m in SERVICE_RE.finditer(src)}, 'enums': {m.group(1) for m in ENUM_RE.finditer(src)},
+           'fallback': 'FallbackPolicy' in src, 'map': (path, rel, src, nls) if minimal.SOURCE_RE.search(src) else None}
+    for m in CLASS_RE.finditer(src):
+        kind = m.group(1).split()[0]
+        ob = m.end() - 1
+        if m.group(5) == '{':
+            cb = match_brace(src, ob)
+        elif m.group(3) is not None or m.group(4):
+            cb = ob + 1
+        else:
+            continue
+        attr_start = max(src.rfind(c, 0, m.start()) for c in ';}{')
+        attrs = src[attr_start + 1:m.start()]
+        bases = [b.strip() for b in split_top(m.group(4) or '') if b.strip()]
+        bases = [re.sub(r'\bwhere\b.*', '', b).strip() for b in bases]
+        info = ClassInfo(m.group(2), rel, src[ob + 1:cb], bases, attrs, bisect.bisect_right(nls, m.start()) + 1, ns, kind)
+        info.off, info.nls, info.abspath, info.ctor = ob + 1, nls, path, m.group(3) or ''
+        out['classes'].append(info)
+        if kind != 'interface' and 'abstract' not in attrs:
+            for b in bases:
+                hb = HANDLER_BASE_RE.match(b)
+                if hb:
+                    out['requests'].append((hb.group(2).split('.')[-1], info, bool(re.search('Notification|Event', hb.group(1)))))
+        if kind == 'class':
+            for cm in CONST_RE.finditer(info.body):
+                out['consts'][f'{info.name}.{cm.group(1)}'] = unescape_cs(cm.group(2))
+            for cm in CONST_EXPR_RE.finditer(info.body):
+                out['const_exprs'][f'{info.name}.{cm.group(1)}'] = cm.group(2)
+    return out
+
+
 class CSharpProject:
     def __init__(self, root):
         self.root = os.path.abspath(root)
@@ -178,69 +263,39 @@ class CSharpProject:
         self.services, self.enums = set(), set()
         self.map_sources, self.fallback_policy = [], False
         self._by_file = None
+        self._fields, self._schemas, self._bodies = {}, {}, {}  # respostas já calculadas nesta análise
         self._load()
 
     # ---------- indexação ----------
     def _load(self):
-        for dp, dns, fns in os.walk(self.root):
-            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith('.')]
-            for fn in fns:
-                if fn.endswith('.cs'):
-                    self.files.append(os.path.join(dp, fn))
-        for path in self.files:
-            try:
-                with open(path, 'rb') as f:
-                    data = f.read()
-            except OSError:
-                continue
-            try:
-                raw = data.decode('utf-8-sig')
-            except UnicodeDecodeError:
-                raw = data.decode('cp1252', errors='replace')
-            nls = [m.start() for m in re.finditer('\n', raw)]
-            src = strip_comments(raw)
-            rel = os.path.relpath(path, self.root).replace('\\', '/')
-            ns_m = re.search(r'namespace\s+([\w.]+)', src)
-            ns = ns_m.group(1) if ns_m else ''
-            for m in CLASS_RE.finditer(src):
-                kind = m.group(1).split()[0]
-                ob = m.end() - 1
-                if m.group(5) == '{':
-                    cb = match_brace(src, ob)
-                elif m.group(3) is not None or m.group(4):
-                    cb = ob + 1
-                else:
+        """Junta o que cada arquivo declara. Só lê de novo os arquivos que mudaram desde a última análise."""
+        old, now = FILE_CACHE.get(self.root, {}), {}
+        for path, stamp in cs_files(self.root):
+            self.files.append(path)
+            hit = old.get(path)
+            if not hit or hit[0] != stamp:
+                piece = read_file(path, self.root)
+                if piece is None:
                     continue
-                attr_start = max(src.rfind(';', 0, m.start()), src.rfind('}', 0, m.start()), src.rfind('{', 0, m.start()))
-                attrs = src[attr_start + 1:m.start()]
-                bases = [b.strip() for b in split_top(m.group(4) or '') if b.strip()]
-                bases = [re.sub(r'\bwhere\b.*', '', b).strip() for b in bases]
-                info = ClassInfo(m.group(2), rel, src[ob + 1:cb], bases, attrs,
-                                 bisect.bisect_right(nls, m.start()) + 1, ns, kind)
-                info.off, info.nls, info.abspath, info.ctor = ob + 1, nls, path, m.group(3) or ''
-                self.classes.setdefault(m.group(2), []).append(info)
-                if kind != 'interface' and 'abstract' not in attrs:
-                    for b in bases:
-                        hb = HANDLER_BASE_RE.match(b)
-                        if hb:
-                            event = bool(re.search('Notification|Event', hb.group(1)))
-                            self.by_request.setdefault(hb.group(2).split('.')[-1], []).append((info, event))
-                if kind == 'class':
-                    for cm in CONST_RE.finditer(info.body):
-                        self.consts[f'{info.name}.{cm.group(1)}'] = unescape_cs(cm.group(2))
-                    for cm in CONST_EXPR_RE.finditer(info.body):
-                        self.const_exprs[f'{info.name}.{cm.group(1)}'] = cm.group(2)
-            for m in DI_HANDLER_RE.finditer(src):
-                self.handlers.setdefault(m.group(1), m.group(2))
-            for m in DI_RE.finditer(src):
-                iface = base_name(m.group(1))
-                if iface != 'IRequestHandler':
-                    self.di.setdefault(iface, base_name(m.group(2)))
-            self.services.update(m.group(1) for m in SERVICE_RE.finditer(src))
-            self.enums.update(m.group(1) for m in ENUM_RE.finditer(src))
-            self.fallback_policy = self.fallback_policy or 'FallbackPolicy' in src
-            if minimal.SOURCE_RE.search(src):
-                self.map_sources.append((path, rel, src, nls))
+                hit = (stamp, piece)
+            now[path] = hit
+            f = hit[1]
+            for info in f['classes']:
+                self.classes.setdefault(info.name, []).append(info)
+            for typ, info, event in f['requests']:
+                self.by_request.setdefault(typ, []).append((info, event))
+            self.consts.update(f['consts'])
+            self.const_exprs.update(f['const_exprs'])
+            for k, v in f['handlers']:
+                self.handlers.setdefault(k, v)
+            for k, v in f['di']:
+                self.di.setdefault(k, v)
+            self.services |= f['services']
+            self.enums |= f['enums']
+            self.fallback_policy = self.fallback_policy or f['fallback']
+            if f['map']:
+                self.map_sources.append(f['map'])
+        FILE_CACHE[self.root] = now
 
     def enclosing(self, path, pos, skip=None):
         """Classe mais interna que contém a posição no arquivo."""
@@ -376,7 +431,11 @@ class CSharpProject:
         return None, None
 
     def fields(self, ci, _seen=None):
-        _seen = _seen or set()
+        if _seen is None and ci:
+            if ci not in self._fields:
+                self._fields[ci] = self.fields(ci, set())
+            return dict(self._fields[ci])
+        _seen = set() if _seen is None else _seen
         out = {}
         if not ci or ci.name in _seen:
             return out
@@ -396,10 +455,15 @@ class CSharpProject:
 
     # ---------- modelos / schemas ----------
     def schema(self, type_name, depth=0, _seen=None):
-        _seen = set(_seen or ())
         t = re.sub(r'\s+', '', type_name or '').rstrip('?')
         if not t:
             return None
+        key = (t, depth, frozenset(_seen or ()))
+        if key not in self._schemas:
+            self._schemas[key] = self._schema(t, depth, set(key[2]))
+        return self._schemas[key]
+
+    def _schema(self, t, depth, _seen):
         low = base_name(t).lower()
         if t.endswith('[]'):
             inner = self.schema(t[:-2], depth, _seen)
@@ -646,7 +710,13 @@ class Tracer:
         if via == 'endpoint':
             fields.update(self.scope)
         bo = m.get('body_off', 0)
-        conds, msgs, statuses, issues, ops = analyze_body(m['body'], lambda p: ci.line_at(bo + p), fields, m)
+        hit = self.p._bodies.get(id(m)) if via != 'endpoint' else None
+        if not hit:
+            hit = (m, analyze_body(m['body'], lambda p: ci.line_at(bo + p), fields, m))
+            if via != 'endpoint':
+                self.p._bodies[id(m)] = hit  # guarda o m junto, para o id continuar valendo
+        conds, msgs, statuses, issues, ops = hit[1]
+        issues, ops = list(issues), dict(ops)
         decl = m.get('attrs', '') + ' ' + m['ret']
         if re.search(r'\basync\b', m.get('decl', '')) and 'await' not in m['body']:
             issues.append(make_issue('async-no-await', m.get('line', ci.line), m['signature'] if 'signature' in m else m['name']))
