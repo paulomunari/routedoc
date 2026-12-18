@@ -44,7 +44,7 @@ T = {
         'rect': 'Recursos',
         'feats': [
             ('Rotas em linguagem simples', 'O que a rota recebe, o que acontece por dentro, quando recusa e o que devolve.'),
-            ('Fluxo até o banco', 'Controller → serviços → handlers → repositórios → tabelas, com leitura e gravação.'),
+            ('Fluxo até o banco', 'Controller ou minimal API → serviços → handlers (inclusive MediatR) → repositórios → tabelas, com leitura e gravação.'),
             ('Problemas com correção', 'SQL concatenado, exceção engolida, consulta em laço e mais, com severidade e confiabilidade.'),
             ('Mapa interligado', 'Grafo de grupos, classes, tabelas e tipos, com foco e modo diferenças.'),
             ('Cliente e testes', 'Ambientes, variáveis, encadeamento e roteiros automáticos com relatório JUnit.'),
@@ -95,7 +95,7 @@ T = {
         'rect': 'Features',
         'feats': [
             ('Routes in plain language', 'What the route receives, what happens inside, when it refuses and what it returns.'),
-            ('Flow down to the database', 'Controller → services → handlers → repositories → tables, with reads and writes.'),
+            ('Flow down to the database', 'Controller or minimal API → services → handlers (MediatR included) → repositories → tables, with reads and writes.'),
             ('Issues with fixes', 'Concatenated SQL, swallowed exceptions, queries in loops and more, with severity and confidence.'),
             ('Linked map', 'Graph of groups, classes, tables and types, with focus and diff mode.'),
             ('Client and tests', 'Environments, variables, chaining and automated scripts with a JUnit report.'),
@@ -146,7 +146,7 @@ T = {
         'rect': 'Funciones',
         'feats': [
             ('Rutas en lenguaje simple', 'Qué recibe la ruta, qué pasa por dentro, cuándo rechaza y qué devuelve.'),
-            ('Flujo hasta la base de datos', 'Controller → servicios → handlers → repositorios → tablas, con lectura y escritura.'),
+            ('Flujo hasta la base de datos', 'Controller o minimal API → servicios → handlers (incluido MediatR) → repositorios → tablas, con lectura y escritura.'),
             ('Problemas con corrección', 'SQL concatenado, excepciones ignoradas, consultas en bucle y más, con severidad y confiabilidad.'),
             ('Mapa interconectado', 'Grafo de grupos, clases, tablas y tipos, con foco y modo diferencias.'),
             ('Cliente y pruebas', 'Entornos, variables, encadenamiento y guiones automáticos con informe JUnit.'),
