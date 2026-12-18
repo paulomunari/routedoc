@@ -106,16 +106,25 @@ async function readSpecFile(f) {
     SPECFILE = { name: f.name, text }; el.innerHTML = `<div class="okbox" translate="no">✓ <b>${esc(d.info?.title || f.name)}</b> · ${mb(f.size)} · ${n} ${tr('rotas')}</div>`;
   } catch { el.innerHTML = ''; $('#projErr').textContent = /^\s*(openapi|swagger)\s*:/.test(text) ? 'O arquivo está em YAML. Exporte em JSON e tente de novo.' : 'O arquivo não é um JSON de Swagger/OpenAPI válido.' }
 }
+const FAIL_WHY = {
+  refused: 'A API não respondeu: não há nada rodando nesse endereço. Confira se ela está no ar e a URL em Ambientes.',
+  timeout: 'A API demorou demais para responder.',
+  dns: 'Endereço não encontrado. Confira a URL em Ambientes.',
+  ssl: 'Falha no certificado HTTPS da API.',
+  url: 'URL inválida. Confira a URL em Ambientes.',
+  other: 'Não foi possível falar com a API.',
+};
 const postJson = async (path, body) => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
 function openProjDlg() {
   $('#projErr').textContent = ''; $('#projName').value = '';
-  const setMode = m => { projMode = m; document.querySelectorAll('#projMode button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); $('#projFolder').style.display = m === 'folder' ? '' : 'none'; $('#projUrl').style.display = m === 'url' ? '' : 'none'; $('#projFile').style.display = m === 'file' ? '' : 'none' };
+  const setMode = m => { projMode = m; $('#projErr').textContent = ''; document.querySelectorAll('#projMode button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); $('#projFolder').style.display = m === 'folder' ? '' : 'none'; $('#projUrl').style.display = m === 'url' ? '' : 'none'; $('#projFile').style.display = m === 'file' ? '' : 'none' };
   PROJFOCUS = null;
   SPECFILE = null; $('#projSpecFile').value = ''; $('#projSpec').value = ''; $('#projFileInfo').innerHTML = ''; $('#projDocs').innerHTML = ''; $('#projLink').oninput = () => { $('#projDocs').innerHTML = '' };
   $('#projSpecFile').onchange = e => readSpecFile(e.target.files[0]);
   $('#projLink').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#projOk').click() } };
   document.querySelectorAll('#projMode button').forEach(b => b.onclick = () => setMode(b.dataset.m));
   setMode('folder'); fsShow(PROJECTS.find(p => p.id === PID && p.kind === 'folder')?.source || '');
+  for (const el of ['#projPath', '#projLink', '#projSpec']) $(el).addEventListener('input', () => { $('#projErr').textContent = '' });
   $('#projPath').onkeydown = e => { if (e.key === 'Enter') fsShow($('#projPath').value) };
   $('#projRemove').style.display = PID ? '' : 'none';
   $('#projRemove').onclick = async () => { if (!await uiConfirm({ title: 'Remover projeto da lista?', msg: `“${esc(PROJECTS.find(p => p.id === PID)?.name || '')}” sai da lista do RouteDoc. Nenhum arquivo é apagado.`, ok: 'Remover', danger: true })) return; await fetch('/api/projects?id=' + PID, { method: 'DELETE' }); $('#projDlg').close(); PID = null; await boot() };
@@ -1000,7 +1009,7 @@ function renderClient() {
     const x = LAST[r.id];
     if (!x) { P.innerHTML = '<div class="empty">Envie a requisição para ver a resposta.</div>'; return }
     let pretty = x.body, json = null; try { json = JSON.parse(x.body); pretty = JSON.stringify(json, null, 2) } catch { }
-    P.innerHTML = `<div class="cbody">${x.error ? `<div class="warnbox">Erro: ${esc(x.error)}</div>` : `<div class="row"><span class="st ${x.status < 400 ? 'ok' : 'bad'}">${x.status} ${esc(x.reason || '')}</span><span class="muted small">${x.ms} ms · ${(x.size / 1024).toFixed(1)} KB</span><span class="sp"></span><button class="small" id="cpy">Copiar</button></div>
+    P.innerHTML = `<div class="cbody">${x.error ? `<div class="warnbox"><b>${FAIL_WHY[x.kind] || FAIL_WHY.other}</b><div class="small dim" style="margin-top:6px" translate="no">${esc(x.error)}</div></div>` : `<div class="row"><span class="st ${x.status < 400 ? 'ok' : 'bad'}">${x.status} ${esc(x.reason || '')}</span><span class="muted small">${x.ms} ms · ${(x.size / 1024).toFixed(1)} KB</span><span class="sp"></span><button class="small" id="cpy">Copiar</button></div>
     <h2>Encadear: capturar valor para variável</h2>
     <div class="row"><input id="capP" placeholder="caminho JSON (ex: data.token)" style="flex:1"><input id="capV" placeholder="variável" style="width:110px"><button id="capB">Salvar</button></div>
     ${st.captures.length ? `<div class="small muted">Automático a cada envio: ${st.captures.map(c => `<code>${esc(c.p)} → {{${esc(c.v)}}}</code>`).join(' ')} · <a id="capClr">limpar</a></div>` : ''}
@@ -2479,6 +2488,12 @@ Object.assign(EN, {
  "# campo": "# field",
  "Consulta": "Reads",
  "Remove": "Deletes",
+ "A API não respondeu: não há nada rodando nesse endereço. Confira se ela está no ar e a URL em Ambientes.": "The API did not respond: nothing is running at this address. Check that it is up and the URL in Environments.",
+ "A API demorou demais para responder.": "The API took too long to respond.",
+ "Endereço não encontrado. Confira a URL em Ambientes.": "Address not found. Check the URL in Environments.",
+ "Falha no certificado HTTPS da API.": "The API's HTTPS certificate failed.",
+ "URL inválida. Confira a URL em Ambientes.": "Invalid URL. Check the URL in Environments.",
+ "Não foi possível falar com a API.": "Couldn't reach the API.",
  "Responde à consulta": "Answers the query",
  "# campos": "# fields",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Add routes above. Order matters: a step can capture a value (e.g. token, id) for the next ones.",
@@ -2913,6 +2928,12 @@ Object.assign(ES, {
  "# campo": "# campo",
  "Consulta": "Consulta",
  "Remove": "Elimina",
+ "A API não respondeu: não há nada rodando nesse endereço. Confira se ela está no ar e a URL em Ambientes.": "La API no respondió: no hay nada ejecutándose en esa dirección. Verifica que esté funcionando y la URL en Entornos.",
+ "A API demorou demais para responder.": "La API tardó demasiado en responder.",
+ "Endereço não encontrado. Confira a URL em Ambientes.": "Dirección no encontrada. Verifica la URL en Entornos.",
+ "Falha no certificado HTTPS da API.": "Falló el certificado HTTPS de la API.",
+ "URL inválida. Confira a URL em Ambientes.": "URL inválida. Verifica la URL en Entornos.",
+ "Não foi possível falar com a API.": "No fue posible comunicarse con la API.",
  "Responde à consulta": "Responde a la consulta",
  "# campos": "# campos",
  "Adicione rotas acima. A ordem importa: um passo pode capturar um valor (ex.: token, id) para os próximos.": "Agrega rutas arriba. El orden importa: un paso puede capturar un valor (ej.: token, id) para los siguientes.",

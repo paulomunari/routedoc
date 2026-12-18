@@ -383,7 +383,7 @@ class MinimalApi:
                     for verb in verbs:
                         yield {'ci': ci, 'm': hm, 'verb': verb, 'path': path, 'produces': produces,
                                'public': g.anon or bool(self.cs.PUBLIC_ATTR_RE.search(hm['attrs'])) or not auth,
-                               'group': g.tag or self.group_name(path, host, f),
+                               'group': g.tag or self.group_name(path, host, f, self.p.root),
                                'summary': texts.get('WithSummary') or self.attr(hm, 'EndpointSummary'),
                                'description': texts.get('WithDescription') or self.attr(hm, 'EndpointDescription'),
                                'line': self.line(f, m.start()), 'file': f['rel'], 'abspath': f['path']}
@@ -394,8 +394,8 @@ class MinimalApi:
         return x.group(1) if x else ''
 
     @staticmethod
-    def group_name(path, host, f):
-        """Sem tag: nome da classe (ClientesEndpoints -> Clientes) ou primeiro trecho do endereço."""
+    def group_name(path, host, f, root):
+        """Sem tag: nome da classe (ClientesEndpoints -> Clientes), primeiro trecho do endereço ou, na raiz, o nome do projeto (como faz o Swagger)."""
         if host and host.name != 'Program':
             short = re.sub(r'(?:Endpoints?|Routes?|Modules?|Extensions?|Api)+$', '', host.name)
             if short:
@@ -403,4 +403,9 @@ class MinimalApi:
         for seg in path.split('/'):
             if seg and seg.lower() != 'api' and not seg.startswith('{') and not re.fullmatch(r'v\d+', seg, re.I):
                 return seg
-        return os.path.basename(f['path'])[:-3]
+        here = os.path.dirname(f['path'])
+        while True:  # projeto mais próximo do arquivo: pasta com .csproj
+            proj = next((n[:-7] for n in sorted(os.listdir(here)) if n.endswith('.csproj')), None) if os.path.isdir(here) else None
+            if proj or os.path.normcase(here) == os.path.normcase(root) or os.path.dirname(here) == here:
+                return proj or os.path.basename(root.rstrip('\\/')) or 'API'
+            here = os.path.dirname(here)

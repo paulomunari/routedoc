@@ -341,6 +341,23 @@ class Registry:
         return next(iter(self.projects.values()), None)
 
 
+def why_failed(e):
+    """Motivo de uma requisição que nem chegou a ter resposta, para explicar em palavras simples."""
+    r = getattr(e, 'reason', e)
+    text = f'{e} {r}'.lower()
+    if isinstance(r, ConnectionRefusedError) or '10061' in text or 'refused' in text:
+        return 'refused'
+    if isinstance(r, TimeoutError) or 'timed out' in text or '10060' in text:
+        return 'timeout'
+    if 'getaddrinfo' in text or '11001' in text or 'name or service' in text or 'nodename' in text:
+        return 'dns'
+    if isinstance(r, ssl.SSLError) or 'ssl' in text or 'certificate' in text:
+        return 'ssl'
+    if 'unknown url type' in text or 'no host given' in text:
+        return 'url'
+    return 'other'
+
+
 def list_dir(path):
     if not path:
         if os.name == 'nt':
@@ -619,7 +636,7 @@ def make_handler(reg):
                 raw, status, hdrs, reason = e.read(), e.code, dict(e.headers or {}), e.reason
                 e.close()
             except Exception as e:  # noqa: BLE001
-                return self._json({'error': str(e), 'ms': int((time.time() - t) * 1000)})
+                return self._json({'error': str(e), 'kind': why_failed(e), 'ms': int((time.time() - t) * 1000)})
             return self._json({'status': status, 'reason': reason, 'headers': hdrs,
                                'body': raw.decode('utf-8', errors='replace'), 'size': len(raw),
                                'ms': int((time.time() - t) * 1000)})

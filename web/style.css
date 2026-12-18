@@ -219,6 +219,10 @@ a.rl{display:inline-flex;gap:6px;align-items:center}
 .lq:last-child{border:0}
 .lk{color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;font-weight:600;padding-top:2px}
 .hflow{margin:0;padding-left:20px}
+/* rota com o cliente HTTP aberto em janela estreita: a coluna do meio fica fina */
+#rview{container-type:inline-size}
+.lq>div{min-width:0;overflow-wrap:anywhere}
+@container (max-width:430px){#rview .lq{grid-template-columns:1fr;gap:4px}#rview .subtabs{flex-wrap:wrap;overflow:visible}}
 .hflow li{margin:5px 0}
 .mapside{width:300px}
 .mapwrap{flex:1;position:relative;min-width:0;background:radial-gradient(circle at 50% 40%,#151a25 0,#0d0f14 70%)}
@@ -294,6 +298,7 @@ input[type=range]{height:auto;padding:0;border:0;background:none;accent-color:va
 .drop{position:relative;display:inline-block}
 .drop .menu{display:none;position:absolute;right:0;top:calc(100% + 4px);background:var(--panel);border:1px solid var(--line2);border-radius:10px;padding:5px;min-width:240px;z-index:30;box-shadow:0 12px 30px #000a}
 .drop.open .menu{display:block}
+.side .drop .menu{left:0;right:auto}  /* na lateral, abre para a direita: para a esquerda sairia da tela */
 .menu button{width:100%;justify-content:flex-start;border:0;background:none;height:auto;padding:8px 10px;flex-direction:column;align-items:flex-start;gap:1px;text-align:left}
 .menu button:hover{background:var(--panel3)}
 .menu button span{font-size:11.5px;color:var(--muted);font-weight:400}
@@ -525,9 +530,9 @@ code.cmd{display:block;margin-top:4px;padding:6px 10px;border-radius:8px;user-se
 .toolbar .titleinput{flex:1 1 130px;width:130px;padding-left:2px;padding-right:2px;text-overflow:ellipsis}.toolbar .titleinput+.sp{display:none}
 @media (max-width:700px){
   main{flex-direction:column}
-  .side{width:100%;max-height:45%;border-right:0;border-bottom:1px solid var(--line);overflow:hidden auto}
+  .side{width:100%;max-height:32%;border-right:0;border-bottom:1px solid var(--line);overflow:hidden auto}
   .side .list{flex:none;overflow:visible;padding-bottom:6px}
-  .client,.client.off{width:100%;max-width:none;min-width:0;max-height:50%;border-left:0;border-top:1px solid var(--line)}
+  .client,.client.off{width:100%;max-width:none;min-width:0;max-height:38%;border-left:0;border-top:1px solid var(--line)}
   .client .cexp{writing-mode:horizontal-tb;transform:none;width:100%;height:40px;padding:0}
   .pad{padding:16px 14px 40px}
   .tstep{flex-wrap:wrap}.tstep .texp{white-space:normal}

@@ -275,6 +275,11 @@ public class Criar : IRequestHandler<CriarCommand> { public Task Handle(CriarCom
         self.assertEqual([s['class'] for s in r['POST /a']['flow']], ['Program', 'Criar'])
         self.assertEqual(r['PUT /b']['body']['type'], 'Dictionary<string, int>')
 
+    def test_rota_na_raiz_fica_no_grupo_do_projeto(self):
+        r = self.ler('app.MapGet("/", () => "ok");\napp.MapGet("/ping", () => "pong");')
+        self.assertEqual(r['GET /']['controller'], os.path.basename(os.path.dirname(r['GET /']['abspath'])))  # nome da pasta, não 'Program'
+        self.assertEqual(r['GET /ping']['controller'], 'ping')
+
     def test_codigo_incompleto_nao_derruba(self):
         for texto in ('app.MapGet(', 'app.MapGet("/x", (int id =>', 'app.MapGroup("/x").MapGet("/y"'):
             self.ler(texto)
