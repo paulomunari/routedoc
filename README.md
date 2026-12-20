@@ -51,6 +51,6 @@ Python 3 (biblioteca padrão, servidor HTTP local), HTML, CSS e JavaScript puro,
 Senhas e chaves ficam só no arquivo local `routedoc.config.json`, fora do git.
 
 ## Licença
-[PolyForm Noncommercial 1.0.0](LICENSE.md): uso, estudo e modificação livres para fins **não comerciais**. Vender, revender ou usar comercialmente exige autorização do autor ([contato@paulomunari.com.br](mailto:contato@paulomunari.com.br)). Componentes de terceiros em [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[PolyForm Internal Use 1.0.0](LICENSE.md): qualquer pessoa ou empresa pode usar e modificar, inclusive no trabalho. Não é permitido vender nem redistribuir cópias, originais ou modificadas. Sem garantia: o autor não responde por danos causados pelo uso. Resumo nos [termos de uso](https://paulomunari.com.br/termos/).
 
 Feito por [Paulo Munari](https://paulomunari.com.br/).

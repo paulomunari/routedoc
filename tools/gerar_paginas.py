@@ -23,8 +23,8 @@ LANGS = {
 
 T = {
     'pt': {
-        'title': 'RouteDoc: documentar API C# grátis e mapear rotas',
-        'desc': 'Ferramenta gratuita que lê o código da sua API (C#/ASP.NET Core ou Swagger) e explica cada rota: fluxo até o banco, tabelas, problemas com correção, mapa interligado, testes e comparação de versões.',
+        'title': 'RouteDoc: documentar API C# grátis | Paulo Munari',
+        'desc': 'Ferramenta grátis que lê sua API em C# ou o Swagger e explica cada rota, do controller às tabelas do banco, com problemas apontados e testes.',
         'ogt': 'RouteDoc: sua API explicada, rota por rota',
         'ogalt': 'Painel do RouteDoc com rotas, problemas e tabelas de uma API de exemplo',
         'voltar': 'paulomunari.com.br', 'nav': ['Recursos', 'Galeria', 'Como usar'],
@@ -63,10 +63,10 @@ T = {
             ('Como documentar uma API em C# que não tem documentação?', 'Escolha a pasta da solução ASP.NET Core. O RouteDoc lê os controllers, serviços e repositórios e gera a documentação da API a partir do próprio código, mesmo sem comentários nem Swagger.'),
             ('Dá para mapear as rotas e as tabelas que cada uma usa?', 'Dá. Cada rota mostra o caminho do controller até o banco, e o mapa interligado mostra quais rotas usam a mesma tabela.'),
             ('Qual é a diferença para o Swagger?', 'O Swagger descreve a entrada e a saída. O RouteDoc mostra também o que acontece entre uma e outra: regras, consultas, tabelas e possíveis problemas. Se você já tem um Swagger, ele pode ser o ponto de partida.'),
-            ('É gratuito?', 'Sim, para uso não comercial. O código está no GitHub e não é preciso criar conta.'),
+            ('É gratuito?', 'Sim. Pessoas e empresas podem usar e modificar de graça, inclusive no trabalho; só não é permitido vender nem redistribuir. O código está no GitHub e não é preciso criar conta.'),
         ],
         'privacy': 'Tudo roda no seu computador: o código e as senhas do banco não saem da sua máquina.',
-        'lic': 'Licença: uso não comercial', 'issue': 'Relatar problema', 'ck': 'cookies',
+        'lic': 'Licença PolyForm Internal Use', 'tm': 'Termos de uso', 'tmu': 'https://paulomunari.com.br/termos/', 'issue': 'Relatar problema', 'ck': 'cookies',
         'ckt': 'Uso o Google Analytics só para saber quantas pessoas visitam e quais projetos chamam a atenção. Nada de anúncios.',
         'cka': 'Aviso de cookies', 'ckn': 'Recusar', 'cks': 'Aceitar',
         'sug': 'Esta página também está em português.', 'sugbtn': 'Ver em português', 'sugx': 'Dispensar',
@@ -74,8 +74,8 @@ T = {
         'abrir': 'Abrir imagem: ',
     },
     'en': {
-        'title': 'RouteDoc: free C# API documentation and route map',
-        'desc': 'Free tool that reads your API source code (C#/ASP.NET Core or Swagger) and explains every route: flow down to the database, tables, issues with fixes, linked map, tests and version comparison.',
+        'title': 'RouteDoc: free C# API documentation | Paulo Munari',
+        'desc': 'Free tool that reads your C# API or Swagger file and explains each route, from the controller to the database tables, with issues found and tests.',
         'ogt': 'RouteDoc: your API explained, route by route',
         'ogalt': 'RouteDoc dashboard with routes, issues and tables from a sample API',
         'voltar': 'paulomunari.com.br', 'nav': ['Features', 'Gallery', 'How to use'],
@@ -114,10 +114,10 @@ T = {
             ('How do I document a C# API that has no documentation?', 'Pick the folder of your ASP.NET Core solution. RouteDoc reads the controllers, services and repositories and builds the API documentation from the code itself, even without comments or Swagger.'),
             ('Can it map routes and the tables each one uses?', 'Yes. Each route shows its path from the controller down to the database, and the linked map shows which routes share a table.'),
             ('How is it different from Swagger?', 'Swagger describes the input and the output. RouteDoc also shows what happens in between: rules, queries, tables and possible issues. If you already have a Swagger file, you can start from it.'),
-            ('Is it free?', 'Yes, for noncommercial use. The code is on GitHub and there is no sign-up.'),
+            ('Is it free?', 'Yes. People and companies can use and modify it for free, also at work; selling or redistributing it is not allowed. The code is on GitHub and there is no sign-up.'),
         ],
         'privacy': 'Everything runs on your computer: your code and database passwords never leave your machine.',
-        'lic': 'License: noncommercial use', 'issue': 'Report an issue', 'ck': 'cookies',
+        'lic': 'PolyForm Internal Use license', 'tm': 'Terms of use', 'tmu': 'https://paulomunari.com.br/termos/en/', 'issue': 'Report an issue', 'ck': 'cookies',
         'ckt': 'I use Google Analytics only to know how many people visit and which projects get attention. No ads.',
         'cka': 'Cookie notice', 'ckn': 'Decline', 'cks': 'Accept',
         'sug': 'This page is also available in English.', 'sugbtn': 'View in English', 'sugx': 'Dismiss',
@@ -125,8 +125,8 @@ T = {
         'abrir': 'Open image: ',
     },
     'es': {
-        'title': 'RouteDoc: documentar API C# gratis y mapear rutas',
-        'desc': 'Herramienta gratuita que lee el código de tu API (C#/ASP.NET Core o Swagger) y explica cada ruta: flujo hasta la base de datos, tablas, problemas con corrección, mapa, pruebas y comparación de versiones.',
+        'title': 'RouteDoc: documentar API C# gratis | Paulo Munari',
+        'desc': 'Herramienta gratis que lee tu API en C# o el Swagger y explica cada ruta, del controller a las tablas de la base, con problemas detectados y pruebas.',
         'ogt': 'RouteDoc: tu API explicada, ruta por ruta',
         'ogalt': 'Panel de RouteDoc con rutas, problemas y tablas de una API de ejemplo',
         'voltar': 'paulomunari.com.br', 'nav': ['Funciones', 'Galería', 'Cómo usar'],
@@ -165,10 +165,10 @@ T = {
             ('¿Cómo documentar una API en C# que no tiene documentación?', 'Elige la carpeta de la solución ASP.NET Core. RouteDoc lee los controllers, servicios y repositorios y genera la documentación de la API a partir del propio código, incluso sin comentarios ni Swagger.'),
             ('¿Se pueden mapear las rutas y las tablas que usa cada una?', 'Sí. Cada ruta muestra el camino del controller hasta la base de datos, y el mapa interconectado muestra qué rutas usan la misma tabla.'),
             ('¿En qué se diferencia de Swagger?', 'Swagger describe la entrada y la salida. RouteDoc muestra también lo que pasa entre una y otra: reglas, consultas, tablas y posibles problemas. Si ya tienes un Swagger, puedes partir de él.'),
-            ('¿Es gratis?', 'Sí, para uso no comercial. El código está en GitHub y no hace falta crear una cuenta.'),
+            ('¿Es gratis?', 'Sí. Personas y empresas pueden usarlo y modificarlo gratis, también en el trabajo; no se permite venderlo ni redistribuirlo. El código está en GitHub y no hace falta crear una cuenta.'),
         ],
         'privacy': 'Todo se ejecuta en tu computadora: tu código y las contraseñas de la base nunca salen de tu máquina.',
-        'lic': 'Licencia: uso no comercial', 'issue': 'Reportar un problema', 'ck': 'cookies',
+        'lic': 'Licencia PolyForm Internal Use', 'tm': 'Términos de uso', 'tmu': 'https://paulomunari.com.br/termos/es/', 'issue': 'Reportar un problema', 'ck': 'cookies',
         'ckt': 'Uso Google Analytics solo para saber cuántas personas visitan y qué proyectos llaman la atención. Sin anuncios.',
         'cka': 'Aviso de cookies', 'ckn': 'Rechazar', 'cks': 'Aceptar',
         'sug': 'Esta página también está en español.', 'sugbtn': 'Ver en español', 'sugx': 'Descartar',
@@ -464,6 +464,7 @@ gtag("js",new Date());gtag("config","{GA}",{{anonymize_ip:true}});
 <footer><div class="wrap">
   <span>© <span id="ano">2026</span> Paulo Munari</span>
   <a href="{REPO}/blob/main/LICENSE.md">{t['lic']}</a>
+  <a href="{t['tmu']}">{t['tm']}</a>
   <a href="https://paulomunari.com.br/">paulomunari.com.br</a>
   <a href="mailto:contato@paulomunari.com.br">contato@paulomunari.com.br</a>
   <a href="https://www.linkedin.com/in/paulomunari" rel="me">LinkedIn</a>
