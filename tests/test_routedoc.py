@@ -40,8 +40,8 @@ class AnaliseCSharp(unittest.TestCase):
         cls.rotas = {r['id'].split('#')[0]: r for r in cls.d['routes']}
 
     def test_conta_rotas_tabelas_tipos(self):
-        self.assertEqual(len(self.d['routes']), 41)
-        self.assertEqual(len(self.d['tables']), 9)
+        self.assertEqual(len(self.d['routes']), 44)
+        self.assertEqual(len(self.d['tables']), 10)
         self.assertGreaterEqual(len(self.d['types']), 18)
 
     def test_rota_com_chaves_no_atributo(self):
@@ -65,6 +65,14 @@ class AnaliseCSharp(unittest.TestCase):
         regras = {i['rule'] for r in self.d['routes'] for i in r['issues']}
         for esperado in ('sql-injection', 'n-plus-one', 'empty-catch', 'public-write', 'missing-return', 'no-modelstate'):
             self.assertIn(esperado, regras)
+
+    def test_exemplo_tem_minimal_api_com_dbcontext(self):
+        r = self.rotas['POST /api/v1/estoque/entradas']
+        self.assertEqual(r['tableOps'], {'produtos': 'W', 'movimentos_estoque': 'W'})
+        self.assertFalse(r['public'])
+        self.assertEqual(self.rotas['GET /api/v1/estoque/movimentos']['tableOps'], {'produtos': 'R', 'movimentos_estoque': 'R'})
+        self.assertEqual([c['column'] for c in self.d['tables']['movimentos_estoque']['columns']],
+                         ['Id', 'produto_id', 'Quantidade', 'Motivo', 'criado_em'])
 
     def test_sem_falso_positivo_em_rota_simples(self):
         r = self.rotas['GET /api/v1/categorias']
@@ -285,6 +293,91 @@ public class Criar : IRequestHandler<CriarCommand> { public Task Handle(CriarCom
             self.ler(texto)
 
 
+def ler_projeto(caso, **arquivos):
+    """Analisa um projeto escrito no próprio teste: ler_projeto(self, Program='...', Pedidos='...')."""
+    tmp = tempfile.mkdtemp()
+    caso.addCleanup(shutil.rmtree, tmp)
+    for nome, texto in arquivos.items():
+        with open(os.path.join(tmp, nome + '.cs'), 'w', encoding='utf-8') as f:
+            f.write(texto)
+    d = csharp.scan(tmp)
+    return d, {r['id'].split('#')[0]: r for r in d['routes']}
+
+
+BANCO = """
+public class LojaContext : IdentityDbContext<Usuario>
+{
+    public DbSet<Pedido> Pedidos { get; set; }
+    public DbSet<Cliente> Clientes => Set<Cliente>();
+    protected override void OnModelCreating(ModelBuilder modelBuilder) { modelBuilder.Entity<Cliente>().ToTable("tb_cliente", "vendas"); }
+}
+public class PedidoConfig : IEntityTypeConfiguration<Pedido>
+{
+    public void Configure(EntityTypeBuilder<Pedido> b) { b.ToTable("tb_pedido"); b.Property(x => x.Total).HasColumnName("vl_total").HasPrecision(10, 2); }
+}
+public class Base { public int Id { get; set; } }
+public class Pedido : Base { public decimal Total { get; set; } public Cliente Cliente { get; set; } public List<Item> Itens { get; set; } public void Cancelar() { } }
+public class Cliente : Base { public string Nome { get; set; } }
+public class Item : Base { public Produto Produto { get; set; } }
+[Table("produtos")] public class Produto : Base { }
+"""
+
+
+class DbContextDireto(unittest.TestCase):
+    def tabelas(self, corpo, params='', banco=BANCO):
+        d, rotas = ler_projeto(self, Banco=banco, Program='var app = builder.Build();\napp.MapPost("/x", async (LojaContext db' + params + ') => {' + corpo + '});')
+        self.d = d
+        return rotas['POST /x']['tableOps']
+
+    def test_leitura_e_gravacao(self):
+        for corpo, esperado in (
+                ('return await db.Pedidos.ToListAsync();', {'tb_pedido': 'R'}),
+                ('db.Pedidos.Add(new Pedido());', {'tb_pedido': 'W'}),
+                ('await db.Pedidos.Where(x => x.Id == 1).ExecuteDeleteAsync();', {'tb_pedido': 'W'}),
+                ('return await db.Set<Cliente>().FindAsync(1);', {'tb_cliente': 'R'}),
+                ('return from p in db.Pedidos join c in db.Clientes on p.Id equals c.Id select p;', {'tb_pedido': 'R', 'tb_cliente': 'R'}),
+                ('return db.Pedidos.Include(x => x.Cliente).Include(x => x.Itens).ThenInclude(i => i.Produto).ToList();',
+                 {'tb_pedido': 'R', 'tb_cliente': 'R', 'Item': 'R', 'produtos': 'R'}),
+                ('var s = "db.Pedidos.Add(x)"; return s;', {})):
+            self.assertEqual(self.tabelas(corpo), esperado, corpo)
+
+    def test_gravacao_pelo_proprio_contexto(self):
+        self.assertEqual(self.tabelas('var c = new Cliente(); db.Add(c); await db.SaveChangesAsync();'), {'tb_cliente': 'W'})
+        self.assertEqual(self.tabelas('db.Remove(p);', ', Pedido p'), {'tb_pedido': 'W'})
+        self.assertEqual(self.tabelas('db.Entry(p).State = EntityState.Modified;', ', Pedido p'), {'tb_pedido': 'W'})
+
+    def test_entidade_carregada_alterada_e_salva(self):
+        busca = 'var p = await db.Pedidos.FirstAsync(x => x.Id == 1); '
+        self.assertEqual(self.tabelas(busca + 'p.Total = 2; await db.SaveChangesAsync();'), {'tb_pedido': 'W'})
+        self.assertEqual(self.tabelas(busca + 'p.Cancelar(); await db.SaveChangesAsync();'), {'tb_pedido': 'W'})
+        self.assertEqual(self.tabelas(busca + 'if (p.Total == 2) return 1; await db.SaveChangesAsync();'), {'tb_pedido': 'R'})
+        self.assertEqual(self.tabelas(busca + 'p.Total = 2;'), {'tb_pedido': 'R'})  # sem SaveChanges, nada é gravado
+
+    def test_tabela_e_colunas_do_modelo(self):
+        self.tabelas('return 1;')
+        self.assertEqual([(c['column'], c['key']) for c in self.d['tables']['tb_pedido']['columns']], [('Id', True), ('vl_total', False)])
+
+    def test_nomes_em_snake_case(self):
+        banco = 'public class LojaContext : DbContext { public DbSet<Item> ItensPedido { get; set; } } public class Item { public int ProdutoId { get; set; } } // x\n' \
+                'class C { void M() { o.UseSnakeCaseNamingConvention(); } }'
+        self.assertEqual(self.tabelas('db.ItensPedido.Add(new Item());', banco=banco), {'itens_pedido': 'W'})
+        self.assertEqual(self.d['tables']['itens_pedido']['columns'][0]['column'], 'produto_id')
+
+    def test_repositorio_generico_e_campo_com_outro_nome(self):
+        _, rotas = ler_projeto(self, Banco=BANCO, Api="""
+public interface IPedidoStore { }
+public class Store<T> { private readonly LojaContext contexto; public async Task Gravar(T item) { contexto.Set<T>().Add(item); } }
+public class PedidoStore : Store<Pedido>, IPedidoStore { }
+[Route("p")] public class PController : ControllerBase
+{
+    private readonly IPedidoStore _store; private readonly LojaContext contexto;
+    [HttpPost] public async Task<IActionResult> Criar([FromBody] Pedido p) { await _store.Gravar(p); return Ok(); }
+    [HttpGet] public IActionResult Ver() { return Ok(contexto.Clientes.ToList()); }
+}""")
+        self.assertEqual(rotas['POST /p']['tableOps'], {'tb_pedido': 'W'})
+        self.assertEqual(rotas['GET /p']['tableOps'], {'tb_cliente': 'R'})
+
+
 class LeituraDoCodigo(unittest.TestCase):
     def test_chaves_dentro_de_texto_nao_contam(self):
         for txt, fim in (('{ a("}"); { } }x', 14), ('{ "\\"}" }', 8), ('{ "aberta', 8), ('{ { }', 4)):
@@ -323,7 +416,7 @@ class AnaliseOpenAPI(unittest.TestCase):
 class Snapshots(unittest.TestCase):
     def test_compacta_rotas(self):
         c = snaps.compact(csharp.scan(EXEMPLO))
-        self.assertEqual(len(c['routes']), 41)
+        self.assertEqual(len(c['routes']), 44)
         self.assertIn('GET /api/v1/pedidos/{id}#PedidosController.Obter', c['routes'])
 
 

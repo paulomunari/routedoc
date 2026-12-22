@@ -1,14 +1,14 @@
 """Adapter ASP.NET Core (C#): extrai rotas e rastreia a lógica por análise estática.
 
 Fluxo rastreado: Controller ou minimal API -> (campos injetados) -> implementação via DI -> métodos chamados
--> Commands enviados ao mediator -> Handler.Handle(Command) -> Repositórios -> tabelas.
+-> Commands enviados ao mediator -> Handler.Handle(Command) -> Repositórios ou DbContext -> tabelas.
 """
 import bisect
 import os
 import re
 import sys
 
-from . import minimal
+from . import ef, minimal
 
 HTTP_RE = re.compile(r'\[\s*Http(Get|Post|Put|Delete|Patch)\s*(?:\(\s*(?:template\s*:\s*)?"([^"]*)"[^)]*\))?\s*\]')
 ROUTE_RE = re.compile(r'\[\s*Route\s*\(\s*"([^"]*)"\s*\)\s*\]')
@@ -221,7 +221,7 @@ def read_file(path, root):
            'handlers': [m.groups() for m in DI_HANDLER_RE.finditer(src)],
            'di': [x for x in ((base_name(m.group(1)), base_name(m.group(2))) for m in DI_RE.finditer(src)) if x[0] != 'IRequestHandler'],
            'services': {m.group(1) for m in SERVICE_RE.finditer(src)}, 'enums': {m.group(1) for m in ENUM_RE.finditer(src)},
-           'fallback': 'FallbackPolicy' in src, 'map': (path, rel, src, nls) if minimal.SOURCE_RE.search(src) else None}
+           'fallback': 'FallbackPolicy' in src, 'snake': 'UseSnakeCaseNamingConvention' in src, 'map': (path, rel, src, nls) if minimal.SOURCE_RE.search(src) else None}
     for m in CLASS_RE.finditer(src):
         kind = m.group(1).split()[0]
         ob = m.end() - 1
@@ -262,9 +262,11 @@ class CSharpProject:
         self.by_request = {}  # comando, consulta ou evento -> classes que o tratam, pela declaração (é o que AddMediatR registra)
         self.services, self.enums = set(), set()
         self.map_sources, self.fallback_policy = [], False
+        self.snake_case = False
         self._by_file = None
         self._fields, self._schemas, self._bodies = {}, {}, {}  # respostas já calculadas nesta análise
         self._load()
+        self.ef = ef.EntityFramework(self, sys.modules[__name__])
 
     # ---------- indexação ----------
     def _load(self):
@@ -293,6 +295,7 @@ class CSharpProject:
             self.services |= f['services']
             self.enums |= f['enums']
             self.fallback_policy = self.fallback_policy or f['fallback']
+            self.snake_case = self.snake_case or f['snake']
             if f['map']:
                 self.map_sources.append(f['map'])
         FILE_CACHE[self.root] = now
@@ -740,18 +743,25 @@ class Tracer:
             step['class'], step['layer'] = self.p.label(ci), 'handler'
             if query:
                 step['query'] = True  # só consulta: não conta como gravação
+        used, entity = self.p.ef.usage(ci, m, fields, oc)
+        if used:
+            for t, op in used.items():
+                ef.merge(step['ops'], t, op)
+            step['tables'] = sorted(step['ops'])
+            if entity:
+                step['model'] = entity
         if step['layer'] == 'repository':
             for b in (oc or ci).bases + ci.bases:
                 gm = re.search(r'<\s*(\w+)\s*>', b)
-                if gm and 'model' not in step:
+                if gm:
                     model = self.p.cls(gm.group(1))
                     if model:
-                        tm = TABLE_RE.search(model.attrs)
-                        if tm:
-                            op = 'W' if WRITE_METHOD_RE.match(m['name']) else 'R'
-                            step['ops'][tm.group(1)] = 'W' if op == 'W' or step['ops'].get(tm.group(1)) == 'W' else 'R'
+                        table = self.p.ef.table(model.name)
+                        if table:
+                            ef.merge(step['ops'], table, 'W' if WRITE_METHOD_RE.match(m['name']) else 'R')
                             step['tables'] = sorted(step['ops'])
                         step['model'] = model.name
+                        break
         self.steps.append(step)
         if depth >= self.max_depth:
             return
@@ -1191,7 +1201,8 @@ def build_tables(proj, routes):
             tm = TABLE_RE.search(ci.attrs)
             if not tm or ci.kind != 'class':
                 continue
-            t = tables.setdefault(tm.group(1), {'name': tm.group(1), 'models': [], 'columns': [], 'reads': [], 'writes': []})
+            tname = proj.ef.table(name) or tm.group(1)
+            t = tables.setdefault(tname, {'name': tname, 'models': [], 'columns': [], 'reads': [], 'writes': []})
             t['models'].append({'name': ci.name, 'file': ci.file, 'abspath': ci.abspath, 'line': ci.line,
                                 'orm': 'EF Core' if re.search(r'\[\s*Table\s*\(', ci.attrs) else 'atributo próprio'})
             have = {c['column'].lower() for c in t['columns']}
@@ -1214,6 +1225,15 @@ def build_tables(proj, routes):
                     'dbtype': vm.group(2) if vm and vm.group(2) else '', 'length': (vm.group(3) if vm and vm.group(3) else (ln.group(1) if ln else '')),
                     'key': bool(re.search(r'\[\s*Key\b|IsKey\s*=\s*true|PrimaryKey', attrs)), 'model': ci.name,
                 })
+    for name in sorted({*proj.ef.by_set, *proj.ef.explicit, *proj.ef.assumed}):  # entidades do EF sem [Table]
+        ci = proj.cls(name)
+        if not ci or TABLE_RE.search(ci.attrs):
+            continue
+        tname = proj.ef.table(name, True)
+        t = tables.setdefault(tname, {'name': tname, 'models': [], 'columns': [], 'reads': [], 'writes': []})
+        t['models'].append({'name': name, 'file': ci.file, 'abspath': ci.abspath, 'line': ci.line, 'orm': 'EF Core'})
+        have = {c['column'].lower() for c in t['columns']}
+        t['columns'] += [c for c in proj.ef.table_columns(name) if c['column'].lower() not in have]
     for r in routes:
         for tname, op in r['tableOps'].items():
             t = tables.setdefault(tname, {'name': tname, 'models': [], 'columns': [], 'reads': [], 'writes': [], 'sqlOnly': True})
@@ -1231,12 +1251,12 @@ def build_types(proj, routes):
         t = types.get(name)
         if not t:
             sch = proj.schema(name)
-            tm = TABLE_RE.search(ci.attrs)
+            table = proj.ef.table(name)
             t = types[name] = {'name': name, 'file': ci.file, 'abspath': ci.abspath, 'line': ci.line,
-                               'namespace': ci.namespace, 'bases': ci.bases, 'table': tm.group(1) if tm else None,
+                               'namespace': ci.namespace, 'bases': ci.bases, 'table': table,
                                'properties': [{k: v for k, v in p.items() if k != 'schema'} | {'ref': (p['schema'] or {}).get('name') or ((p['schema'] or {}).get('items') or {}).get('name')}
                                               for p in (sch or {}).get('properties', [])],
-                               'usedIn': [], 'kind': 'model' if tm else ('viewmodel' if 'ViewModel' in name else 'dto')}
+                               'usedIn': [], 'kind': 'model' if table else ('viewmodel' if 'ViewModel' in name else 'dto')}
         if not any(u['route'] == rid and u['role'] == role for u in t['usedIn']):
             t['usedIn'].append({'route': rid, 'role': role})
 
