@@ -2,4 +2,3 @@ routedoc.config.json
 projects.json
 .cache/
 __pycache__/
-.claude/
