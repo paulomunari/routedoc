@@ -378,6 +378,124 @@ public class PedidoStore : Store<Pedido>, IPedidoStore { }
         self.assertEqual(rotas['GET /p']['tableOps'], {'tb_cliente': 'R'})
 
 
+class RotasFastEndpoints(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.addCleanup = cls.addClassCleanup
+        cls.d, cls.rotas = ler_projeto(cls, Banco=BANCO, Program="""
+using FastEndpoints;
+app.UseFastEndpoints(c => { c.Endpoints.RoutePrefix = "api"; });""", Pedidos="""
+public class Vendas : Group { public Vendas() { Configure("vendas", ep => { ep.Description(x => x.WithTags("Vendas")); }); } }
+public class CriarPedidoRequest { public int ClienteId { get; set; } public decimal Total { get; set; } [FromHeader("x-canal")] public string Canal { get; set; } }
+public record PedidoResponse(int Id);
+public class CriarPedidoEndpoint : Endpoint<CriarPedidoRequest, PedidoResponse>
+{
+    public LojaContext Db { get; set; }
+    public override void Configure()
+    {
+        Post("/clientes/{ClienteId}/pedidos");
+        Group<Vendas>();
+        Summary(s => { s.Summary = "Cria um pedido"; });
+        Version(2);
+    }
+    public override async Task HandleAsync(CriarPedidoRequest req, CancellationToken ct)
+    {
+        if (req.Total <= 0) ThrowError("Total inválido");
+        Db.Pedidos.Add(new Pedido());
+        await new AvisarCommand { Id = 1 }.ExecuteAsync(ct);
+        await SendOkAsync(new PedidoResponse(1), ct);
+    }
+}
+public class AvisarCommand : ICommand { public int Id { get; set; } }
+public class AvisarHandler(LojaContext db) : ICommandHandler<AvisarCommand> { public async Task ExecuteAsync(AvisarCommand c, CancellationToken ct) { await db.Clientes.ToListAsync(); } }
+public class ListarRequest { public int? Pagina { get; set; } }
+public class ListarPedidos : Endpoint<ListarRequest, List<PedidoResponse>>
+{
+    public override void Configure() { Verbs(Http.GET); Routes("/pedidos", "/pedidos/todos"); AllowAnonymous(); }
+    public override async Task HandleAsync(ListarRequest r, CancellationToken ct) { await Send.NotFoundAsync(ct); }
+}
+public class VerPedido : EndpointWithoutRequest<PedidoResponse>
+{
+    public override void Configure() { Get("/pedidos/{id}"); }
+    public override async Task HandleAsync(CancellationToken ct) { var id = Route<int>("id"); var x = Query<string>("campos"); }
+}""")
+
+    def test_rotas_com_prefixo_grupo_e_versao(self):
+        self.assertEqual(sorted(self.rotas), ['GET /api/pedidos', 'GET /api/pedidos/todos', 'GET /api/pedidos/{id}',
+                                              'POST /api/vendas/clientes/{ClienteId}/pedidos/v2'])
+
+    def test_entrada_saida_e_resumo(self):
+        r = self.rotas['POST /api/vendas/clientes/{ClienteId}/pedidos/v2']
+        self.assertEqual((r['controller'], r['action'], r['summary'], r['public']), ('Vendas', 'CriarPedido', 'Cria um pedido', False))
+        self.assertEqual([p['name'] for p in r['pathParams']], ['ClienteId'])
+        self.assertEqual([p['name'] for p in r['headerParams']], ['x-canal'])
+        self.assertEqual(r['body']['example'], {'total': 0.0})
+        self.assertEqual(r['response']['type'], 'PedidoResponse')
+        self.assertEqual(r['flow'][0]['statuses'], [200, 400])
+
+    def test_fluxo_e_tabelas(self):
+        r = self.rotas['POST /api/vendas/clientes/{ClienteId}/pedidos/v2']
+        self.assertEqual([s['class'] for s in r['flow']], ['CriarPedidoEndpoint', 'AvisarHandler'])
+        self.assertEqual(r['tableOps'], {'tb_pedido': 'W', 'tb_cliente': 'R'})
+
+    def test_rota_sem_entrada_declarada(self):
+        r = self.rotas['GET /api/pedidos/{id}']
+        self.assertEqual([(p['name'], p['type']) for p in r['pathParams'] + r['queryParams']], [('id', 'int'), ('campos', 'string')])
+        self.assertIsNone(r['body'])
+        lista = self.rotas['GET /api/pedidos']
+        self.assertTrue(lista['public'])
+        self.assertEqual([p['name'] for p in lista['queryParams']], ['pagina'])
+
+    def test_projeto_sem_a_biblioteca(self):
+        d, _ = ler_projeto(self, A='public class X : Endpoint<A, B> { public void Configure() { Get("/x"); } }')
+        self.assertEqual(d['routes'], [])
+
+
+class RotasWolverine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.addCleanup = cls.addClassCleanup
+        cls.d, cls.rotas = ler_projeto(cls, Banco=BANCO, Program="""
+using Wolverine.Http;
+builder.Host.UseWolverine();
+app.MapPost("/direto", (CriarPedido cmd, IMessageBus bus) => bus.InvokeAsync<int>(cmd));
+app.MapWolverineEndpoints(o => { o.RoutePrefix("api"); o.RequireAuthorizeOnAll(); });""", Pedidos="""
+public record CriarPedido(int ClienteId, decimal Total);
+public record PedidoCriado(int Id);
+public static class CriarPedidoHandler
+{
+    public static async Task<Cliente> LoadAsync(CriarPedido cmd, LojaContext db) { return await db.Clientes.FindAsync(cmd.ClienteId); }
+    public static (int, PedidoCriado) Handle(CriarPedido cmd, Cliente cliente, LojaContext db)
+    {
+        db.Pedidos.Add(new Pedido());
+        return (1, new PedidoCriado(1));
+    }
+}
+public class EmailHandler { public void Handle(PedidoCriado e, IEmailService email) { email.Enviar(e.Id); } }
+public class EstatisticaConsumer { public void Consume(PedidoCriado e) { } }
+public interface IEmailService { } public class EmailService : IEmailService { public void Enviar(int id) { } }
+public static class PedidoEndpoints
+{
+    [WolverinePost("/pedidos"), EndpointSummary("Cria pedido")]
+    public static async Task<(PedidoCriado, AvisoInterno)> Criar(CriarPedido cmd, IMessageBus bus) { await bus.InvokeAsync(cmd); return (null, null); }
+    [AllowAnonymous] [WolverineGet("/pedidos/{id}")]
+    public static Pedido Ver([Entity] Pedido pedido) => pedido;
+}""")
+
+    def test_rotas_e_contrato(self):
+        self.assertEqual(sorted(self.rotas), ['GET /api/pedidos/{id}', 'POST /api/pedidos', 'POST /direto'])
+        r = self.rotas['POST /api/pedidos']
+        self.assertEqual((r['body']['type'], r['response']['type'], r['summary'], r['public']), ('CriarPedido', 'PedidoCriado', 'Cria pedido', False))
+        r = self.rotas['GET /api/pedidos/{id}']
+        self.assertEqual(([p['name'] for p in r['pathParams']], r['queryParams'], r['public'], r['tableOps']), (['id'], [], True, {'tb_pedido': 'R'}))
+
+    def test_mensagem_ligada_ao_handler_por_convencao(self):
+        for rota in ('POST /api/pedidos', 'POST /direto'):
+            r = self.rotas[rota]
+            self.assertEqual({s['class'] for s in r['flow'][1:]}, {'CriarPedidoHandler', 'EmailHandler', 'EmailService', 'EstatisticaConsumer'}, rota)
+            self.assertEqual(r['tableOps'], {'tb_pedido': 'W', 'tb_cliente': 'R'})
+
+
 class LeituraDoCodigo(unittest.TestCase):
     def test_chaves_dentro_de_texto_nao_contam(self):
         for txt, fim in (('{ a("}"); { } }x', 14), ('{ "\\"}" }', 8), ('{ "aberta', 8), ('{ { }', 4)):

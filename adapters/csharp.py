@@ -1,6 +1,6 @@
 """Adapter ASP.NET Core (C#): extrai rotas e rastreia a lógica por análise estática.
 
-Fluxo rastreado: Controller ou minimal API -> (campos injetados) -> implementação via DI -> métodos chamados
+Fluxo rastreado: Controller, minimal API, FastEndpoints ou Wolverine -> (campos injetados) -> implementação via DI -> métodos chamados
 -> Commands enviados ao mediator -> Handler.Handle(Command) -> Repositórios ou DbContext -> tabelas.
 """
 import bisect
@@ -8,7 +8,7 @@ import os
 import re
 import sys
 
-from . import ef, minimal
+from . import ef, frameworks, minimal
 
 HTTP_RE = re.compile(r'\[\s*Http(Get|Post|Put|Delete|Patch)\s*(?:\(\s*(?:template\s*:\s*)?"([^"]*)"[^)]*\))?\s*\]')
 ROUTE_RE = re.compile(r'\[\s*Route\s*\(\s*"([^"]*)"\s*\)\s*\]')
@@ -16,7 +16,7 @@ ROUTE_RE = re.compile(r'\[\s*Route\s*\(\s*"([^"]*)"\s*\)\s*\]')
 CLASS_RE = re.compile(r'\b(class|record(?:\s+(?:class|struct))?|interface)\s+(\w+)(?:\s*<[^>{;]*>)?\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*(?::\s*([^{;]+))?([{;])')
 ENUM_RE = re.compile(r'\benum\s+(\w+)')
 # IRequestHandler<X, Y>, INotificationHandler<X>, ICommandHandler<X>... na declaração da classe
-HANDLER_BASE_RE = re.compile(r'^(?:[\w.]+\.)?(I[A-Z]\w*)Handler\s*<\s*([\w.]+)\s*[,>]')
+HANDLER_BASE_RE = re.compile(r'^(?:[\w.]+\.)?(I[A-Z]\w*|Command)Handler\s*<\s*([\w.]+)\s*[,>]')
 SERVICE_RE = re.compile(r'Add(?:Scoped|Transient|Singleton|DbContext\w*|HttpClient)\s*<\s*(\w+)\s*[,>]')
 CONST_RE = re.compile(r'const\s+string\s+(\w+)\s*=\s*((?:@?"(?:[^"\\]|\\.|"")*"\s*\+?\s*)+);', re.S)
 CONST_EXPR_RE = re.compile(r'const\s+string\s+(\w+)\s*=\s*([^;]+);')  # const feita de outras: Base + "/x"
@@ -25,13 +25,17 @@ ROUTE_VAR_RE = re.compile(r'\{\**(\w+)(?:[:=](?:[^{}]|\{\{|\}\})*)?\??\}')
 FIELD_RE = re.compile(r'(?:private|protected|public|internal)\s+(?:readonly\s+)?([\w<>.,\s?]+?)\s+(_\w+)\s*[;=]')
 METHOD_DECL_RE = re.compile(
     r'(?:public|private|protected|internal)\s+(?:static\s+|async\s+|virtual\s+|override\s+|new\s+)*'
-    r'([\w<>\[\],.?\s]+?)\s+(\w+)\s*\(')
+    r'((?:[\w<>\[\],.?\s]|(?<=[\s<])\([^()]*\))+?)\s+(\w+)\s*\(')  # o retorno pode ser uma tupla: Task<(Pedido, PedidoCriado)>
 PROP_RE = re.compile(r'((?:\[[^\]]*\]\s*)*)public\s+(?:virtual\s+|required\s+|new\s+)*([\w<>\[\],.?\s]+?)\s+(\w+)\s*\{\s*get')
 DI_HANDLER_RE = re.compile(r'Add(?:Scoped|Transient|Singleton)\s*<\s*IRequestHandler\s*<\s*(\w+)\s*,[^>]*>\s*,\s*(\w+)\s*>')
 DI_RE = re.compile(r'Add(?:Scoped|Transient|Singleton)\s*<\s*(I\w+(?:<[^<>]*>)?)\s*,\s*([\w.]+(?:<[^<>]*>)?)\s*>')
 PUBLIC_ATTR_RE = re.compile(r'\[\s*(?:AllowAnonymous|\w*Public\w*|\w*Publica\w*)\b')
 TABLE_RE = re.compile(r'\[\s*\w*Table\w*\s*\(\s*"([^"]+)"')
 SQL_TABLE_RE = re.compile(r'\b(FROM|JOIN|INTO|UPDATE)\s+`?([A-Za-z_][\w.]*)`?', re.I)
+
+# Wolverine: a classe só precisa terminar em Handler ou Consumer e ter um destes métodos
+HANDLE_NAMES = {x + y for x in ('Handle', 'Handles', 'Consume', 'Consumes', 'Execute') for y in ('', 'Async')}
+AROUND_RE = re.compile(r'^(?:Load|Before|Validate|After|PostProcess)(?:Async)?$')  # rodam antes ou depois do principal
 
 SKIP_DIRS = {'bin', 'obj', '.git', '.vs', 'node_modules', 'wwwroot', 'packages'}
 PRIMITIVES = {
@@ -221,7 +225,14 @@ def read_file(path, root):
            'handlers': [m.groups() for m in DI_HANDLER_RE.finditer(src)],
            'di': [x for x in ((base_name(m.group(1)), base_name(m.group(2))) for m in DI_RE.finditer(src)) if x[0] != 'IRequestHandler'],
            'services': {m.group(1) for m in SERVICE_RE.finditer(src)}, 'enums': {m.group(1) for m in ENUM_RE.finditer(src)},
-           'fallback': 'FallbackPolicy' in src, 'snake': 'UseSnakeCaseNamingConvention' in src, 'map': (path, rel, src, nls) if minimal.SOURCE_RE.search(src) else None}
+           'fallback': 'FallbackPolicy' in src, 'snake': 'UseSnakeCaseNamingConvention' in src, 'fast': None, 'wolverine': None, 'map': (path, rel, src, nls) if minimal.SOURCE_RE.search(src) else None}
+    if 'FastEndpoints' in src:
+        found = {k: re.search(rx, src) for k, rx in (('prefix', r'\bRoutePrefix\s*=\s*"([^"]*)"'), ('version', r'\bVersioning\s*\.\s*Prefix\s*=\s*"([^"]*)"'),
+                                                     ('default', r'\bDefaultVersion\s*=\s*(\d+)'), ('prepend', r'\bPrependToRoute\s*=\s*(true)'))}
+        out['fast'] = {k: m.group(1) for k, m in found.items() if m}
+    if 'Wolverine' in src:
+        prefix = re.search(r'\bMapWolverineEndpoints\s*\([^;]*?\bRoutePrefix\s*\(\s*"([^"]*)"', src)
+        out['wolverine'] = {**({'prefix': prefix.group(1)} if prefix else {}), **({'auth': True} if 'RequireAuthorizeOnAll' in src else {})}
     for m in CLASS_RE.finditer(src):
         kind = m.group(1).split()[0]
         ob = m.end() - 1
@@ -241,7 +252,7 @@ def read_file(path, root):
         if kind != 'interface' and 'abstract' not in attrs:
             for b in bases:
                 hb = HANDLER_BASE_RE.match(b)
-                if hb:
+                if hb and not any(q[0] == hb.group(2).split('.')[-1] and q[1] is info for q in out['requests']):
                     out['requests'].append((hb.group(2).split('.')[-1], info, bool(re.search('Notification|Event', hb.group(1)))))
         if kind == 'class':
             for cm in CONST_RE.finditer(info.body):
@@ -262,10 +273,12 @@ class CSharpProject:
         self.by_request = {}  # comando, consulta ou evento -> classes que o tratam, pela declaração (é o que AddMediatR registra)
         self.services, self.enums = set(), set()
         self.map_sources, self.fallback_policy = [], False
-        self.snake_case = False
+        self.snake_case, self.fast_endpoints, self.wolverine = False, None, None  # None: o projeto não usa a biblioteca
         self._by_file = None
         self._fields, self._schemas, self._bodies = {}, {}, {}  # respostas já calculadas nesta análise
         self._load()
+        if self.wolverine is not None:
+            self._wolverine_handlers()
         self.ef = ef.EntityFramework(self, sys.modules[__name__])
 
     # ---------- indexação ----------
@@ -296,9 +309,28 @@ class CSharpProject:
             self.enums |= f['enums']
             self.fallback_policy = self.fallback_policy or f['fallback']
             self.snake_case = self.snake_case or f['snake']
+            if f['fast'] is not None:
+                self.fast_endpoints = {**(self.fast_endpoints or {}), **f['fast']}
+            if f['wolverine'] is not None:
+                self.wolverine = {**(self.wolverine or {}), **f['wolverine']}
             if f['map']:
                 self.map_sources.append(f['map'])
         FILE_CACHE[self.root] = now
+
+    def _wolverine_handlers(self):
+        """Wolverine liga a mensagem ao método pelo nome da classe e pelo primeiro parâmetro, sem interface."""
+        for name, infos in list(self.classes.items()):
+            for c in infos:
+                if c.kind == 'interface' or not (name.endswith(('Handler', 'Consumer')) or 'WolverineHandler' in c.attrs or 'IWolverineHandler' in c.bases):
+                    continue
+                for m in self.methods(c):
+                    first = next(iter(parse_params(m['params'])), None) if m['name'] in HANDLE_NAMES else None
+                    if not first or self.enclosing(c.abspath, c.off + m['start']) is not c:
+                        continue
+                    typ = base_name(first['type'])
+                    entries = self.by_request.setdefault(typ, [])
+                    if not any(e[0] is c for e in entries):
+                        entries.append((c, '.' not in first['type'] and len(self.classes.get(typ, ())) < 2))
 
     def enclosing(self, path, pos, skip=None):
         """Classe mais interna que contém a posição no arquivo."""
@@ -325,7 +357,7 @@ class CSharpProject:
         Nome repetido (CriarPedido.Command, ExcluirPedido.Command) só é ligado quando dá para saber qual é."""
         def handle(c):
             rx = re.compile(r'\s*(?:\w+\.)*' + typ + r'\b')
-            return next((m for m in self.methods(c) if m['name'] in ('Handle', 'HandleAsync') and rx.match(m['params'])), None)
+            return next((m for m in self.methods(c) if m['name'] in HANDLE_NAMES and rx.match(m['params'])), None)
 
         name = self.handlers.get(typ)
         if name:
@@ -541,15 +573,19 @@ def example_from(schema):
 CALL_RE = re.compile(r'\b(_\w+|this\.\w+)\s*\.\s*(\w+)\s*(?:<[^<>()]*>)?\s*\(')
 LOCAL_CALL_RE = re.compile(r'(?<![.\w])([A-Z]\w+)\s*\(')
 NEW_CMD_RE = re.compile(r'new\s+(\w+(?:Command|Event|Query|Request))\s*[({]')
-SEND_RE = re.compile(r'\.\s*(?:Send|Publish)(?:Async|Command|Event|Query)?\s*(?:<[^<>()]*>)?\s*\(\s*(\w+)\s*(?:[,)]|with\b)')
+SEND_RE = re.compile(r'\.\s*(?:Send|Publish|Invoke|Schedule)(?:Async|Command|Event|Query)?\s*(?:<[^<>()]*>)?\s*\(\s*(\w+)\s*(?:[,)]|with\b)')
+SELF_SEND_RE = re.compile(r'(?<![\w.])(\w+)\s*\.\s*(?:Execute|Publish|QueueJob)Async\s*\(')  # FastEndpoints: comando.ExecuteAsync()
 NEW_RE = re.compile(r'\bnew\s+(?:(?:\w+\.)*(\w+)\.)?(\w+)\s*[({]')
 QUERY_RE = re.compile(r'Query$|^(?:Get|List|Obter|Listar|Buscar|Consultar|Search|Find)')
-MEDIATORS = ('IMediatorHandler', 'IMediator', 'ISender', 'IPublisher')
+MEDIATORS = ('IMediatorHandler', 'IMediator', 'ISender', 'IPublisher', 'IMessageBus', 'IMessageContext', 'ICommandBus')
 IF_RE = re.compile(r'\bif\s*\(')
-MSG_RE = re.compile(r'(?:AddError|AddNotification|AdicionarErro|AddModelError|NotificarErro|Notificar|throw\s+new\s*\w*)\s*\(\s*(?:[^,()]*,\s*)?\$?@?"([^"]{3,})"')
+MSG_RE = re.compile(r'(?:AddError|AddNotification|AdicionarErro|AddModelError|NotificarErro|Notificar|ThrowError|throw\s+new\s*\w*)\s*\(\s*(?:[^,()]*,\s*)?\$?@?"([^"]{3,})"')
 STATUS_RE = re.compile(r'\b(NotFound|BadRequest|Unauthorized|Forbid|NoContent|Ok|Created|CreatedAtAction|Conflict|StatusCode)\s*\(([^;]{0,40})')
 STATUS_MAP = {'NotFound': 404, 'BadRequest': 400, 'Unauthorized': 401, 'Forbid': 403, 'NoContent': 204,
               'Ok': 200, 'Created': 201, 'CreatedAtAction': 201, 'Conflict': 409}
+# FastEndpoints: await SendNotFoundAsync() ou await Send.NotFoundAsync()
+FAST_STATUS_RE = re.compile(r'(?<![\w.])(?:Send\s*\.\s*|Send)(Ok|Created|CreatedAt|Accepted|NoContent|NotFound|Unauthorized|Forbidden|Errors)Async\s*[<(]|\b(ThrowIfAnyErrors|ThrowError)\s*\(')
+FAST_STATUS = {'Ok': 200, 'Created': 201, 'CreatedAt': 201, 'Accepted': 202, 'NoContent': 204, 'NotFound': 404, 'Unauthorized': 401, 'Forbidden': 403}
 IGNORED_LOCAL = {'Task', 'Ok', 'NotFound', 'BadRequest', 'Any',
                  'Where', 'Select', 'ToList', 'FirstOrDefault', 'String', 'Convert', 'Math', 'DateTime', 'Guid', 'Unauthorized',
                  'Forbid', 'NoContent', 'Created', 'Conflict', 'StatusCode', 'Exception', 'Enumerable', 'List', 'Dictionary'}
@@ -636,6 +672,8 @@ def analyze_body(body, line_of=lambda p: 0, fields=None, method=None):
             sc = re.search(r'\d{3}', m.group(2))
             if sc:
                 statuses.add(int(sc.group(0)))
+    for m in FAST_STATUS_RE.finditer(body):
+        statuses.add(FAST_STATUS.get(m.group(1), 400))
     for m in re.finditer(r'catch\s*(\(\s*([\w.]+)(?:\s+(\w+))?\s*\))?\s*\{', body):
         cb = match_brace(body, m.end() - 1)
         inner = body[m.end():cb]
@@ -704,7 +742,7 @@ class Tracer:
             return 'service'
         return 'other'
 
-    def _walk(self, ci, m, depth, parent, via, owner=None, query=False):
+    def _walk(self, ci, m, depth, parent, via, owner=None, query=False, inject=False):
         key = (self.p.label(ci), m['name'], len(split_top(m['params'])))
         if key in self.seen or len(self.steps) >= self.max_steps:
             return
@@ -712,6 +750,9 @@ class Tracer:
         fields = self.p.fields(ci)
         if via == 'endpoint':
             fields.update(self.scope)
+        params = parse_params(m['params'])
+        if inject or via.startswith('mediator'):  # Wolverine entrega os serviços como parâmetros do método
+            fields.update((p['csname'], re.sub(r'\s+', '', p['type'])) for p in params[0 if inject else 1:])
         bo = m.get('body_off', 0)
         hit = self.p._bodies.get(id(m)) if via != 'endpoint' else None
         if not hit:
@@ -744,6 +785,12 @@ class Tracer:
             if query:
                 step['query'] = True  # só consulta: não conta como gravação
         used, entity = self.p.ef.usage(ci, m, fields, oc)
+        if self.p.wolverine is not None:  # [Entity] Pedido pedido: o Wolverine busca no banco antes; Insert<Pedido> no retorno: grava depois
+            for p in params:
+                if re.search(r'\[\s*Entity\b', p['attrs']):
+                    ef.merge(used, self.p.ef.table(base_name(p['type'])), 'R')
+            for t in re.findall(r'\b(?:IStorageAction|Insert|Update|Store|Delete)\s*<\s*([\w.]+)\s*>', m['ret']):
+                ef.merge(used, self.p.ef.table(t), 'W')
         if used:
             for t, op in used.items():
                 ef.merge(step['ops'], t, op)
@@ -765,6 +812,10 @@ class Tracer:
         self.steps.append(step)
         if depth >= self.max_depth:
             return
+        if self.p.wolverine is not None and (via == 'endpoint' or via.startswith('mediator')) and ci.methods:
+            for around in ci.methods:  # LoadAsync, Validate...: o Wolverine chama sozinho
+                if AROUND_RE.match(around['name']) and around is not m and self.p.enclosing(ci.abspath, ci.off + around['start']) is ci:
+                    self._walk(ci, around, depth + 1, idx, 'método interno', inject=True)
         body = m['body']
         events = []
         for cm in CALL_RE.finditer(body):
@@ -788,7 +839,7 @@ class Tracer:
             if typ in self.p.by_request and (outer or not NEW_CMD_RE.match(body, nm.start())):
                 events.append((nm.start(), 'command', typ, None, None, outer))
                 sent.add(typ)
-        for sm in SEND_RE.finditer(body):  # Send(comando), com o comando vindo de um parâmetro ou variável
+        for sm in list(SEND_RE.finditer(body)) + list(SELF_SEND_RE.finditer(body)):  # Send(comando), com o comando vindo de um parâmetro ou variável
             outer, typ = self._type_of(sm.group(1), m, body[:sm.start()])
             if typ in self.p.by_request and typ not in sent:
                 events.append((sm.start(), 'command', typ, None, None, outer))
@@ -957,8 +1008,10 @@ def scan(root, base_url_hint=None):
         params = parse_params(m['params'])
         scope = None
         if mini:
-            scope = {p['csname']: re.sub(r'\s+', '', p['type']) for p in params}
-            params = minimal_params(proj, params, path, verb)
+            scope = {**mini.get('scope', {}), **{p['csname']: re.sub(r'\s+', '', p['type']) for p in params}}
+            params = mini.get('params', params)
+            if 'params' not in mini or mini.get('infer'):
+                params = minimal_params(proj, params, path, verb)
         route_vars = ROUTE_VAR_RE.findall(path)
         path_clean = ROUTE_VAR_RE.sub(r'{\1}', path)
         path_params, query_params, header_params, body = [], [], [], None
@@ -976,6 +1029,8 @@ def scan(root, base_url_hint=None):
                 path_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc, 'required': True})
             elif p['source'] == 'body' or (p['source'] is None and not is_simple and verb in ('POST', 'PUT', 'PATCH')):
                 sch = proj.schema(p['type'])
+                if p.get('hide') and (sch or {}).get('properties'):  # o que vem da rota, da consulta ou do cabeçalho não vai no corpo
+                    sch = {**sch, 'properties': [x for x in sch['properties'] if x['name'].lower() not in p['hide']]}
                 body = {'type': p['type'], 'schema': sch, 'example': example_from(sch)}
             elif p['source'] == 'header':
                 header_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc})
@@ -985,13 +1040,13 @@ def scan(root, base_url_hint=None):
             else:
                 if is_simple or (mini and p['source'] == 'query') or '[]' in p['type'] or COLLECTION_RE.match(re.sub(r'\s+', '', p['type'])):
                     query_params.append({'name': p['name'], 'type': p['type'], 'description': pdesc,
-                                         'required': p['default'] is None and not p['type'].endswith('?'), 'default': p['default']})
+                                         'required': p.get('required', p['default'] is None and not p['type'].endswith('?')), 'default': p['default']})
                 else:
                     sch = proj.schema(p['type'])
                     for prop in (sch or {}).get('properties', []):
                         query_params.append({'name': prop['name'], 'type': prop['type'], 'description': prop['description'],
                                              'required': 'obrigatório' in prop['rules'], 'from': p['type']})
-        ret = m['ret']
+        ret = mini['ret'] if mini and 'ret' in mini else m['ret']
         if mini:
             ret = minimal_return(ret, mini['produces'])
         inner = re.sub(r'^(?:async\s+)?Task<(.+)>$', r'\1', ret)
@@ -1011,7 +1066,7 @@ def scan(root, base_url_hint=None):
             for iss in st_['issues']:
                 route_issues.append({**iss, 'step': st_['id'], 'where': f"{st_['class']}.{st_['method']}",
                                      'file': st_['file'], 'abspath': st_['abspath']})
-        where = f'Map{verb.title()}("{path}")' if mini else f'[AllowAnonymous] [Http{verb.title()}] {m["name"]}'
+        where = mini.get('where') or f'Map{verb.title()}("{path}")' if mini else f'[AllowAnonymous] [Http{verb.title()}] {m["name"]}'
         ctrl_file = dict(file=ci.file, abspath=ci.abspath, step=0, where=f'{ci.name}.{m["name"]}')
         writes = any(op == 'W' for st_ in steps for op in st_['ops'].values()) or any(st_['layer'] == 'handler' and not st_.get('query') for st_ in steps)
         if is_public and verb in ('POST', 'PUT', 'PATCH', 'DELETE') and writes:
@@ -1020,6 +1075,9 @@ def scan(root, base_url_hint=None):
             route_issues.append({**make_issue('no-modelstate', m['line'], m['name']), **ctrl_file})
         if not summary:
             route_issues.append({**make_issue('no-summary', m['line'], where if mini else m['name'], minimal=bool(mini)), **ctrl_file})
+        for iss in route_issues:  # correção na sintaxe da biblioteca que declara a rota
+            if mini and iss['rule'] in mini.get('fix', {}):
+                iss['fix'] = mini['fix'][iss['rule']]
         sev_order = {'alta': 0, 'media': 1, 'baixa': 2}
         route_issues.sort(key=lambda x: sev_order[x['severity']])
         types_used = []
@@ -1031,14 +1089,14 @@ def scan(root, base_url_hint=None):
         types_out = []
         if response and response.get('schema'):
             collect_types(response['schema'], types_out)
-        rid = f'{verb} {path_clean}#{ci.name}.{m["name"]}'
+        rid = f'{verb} {path_clean}#{mini.get("id", ci.name) if mini else ci.name}.{m["name"]}'
         if mini and rid in seen:
             return
         seen.add(rid)
         routes.append({
             'id': rid,
             'method': verb, 'path': path_clean, 'controller': cname, 'version': version,
-            'action': m['name'], 'summary': summary, 'description': description,
+            'action': mini.get('action', m['name']) if mini else m['name'], 'summary': summary, 'description': description,
             'public': is_public, 'deprecated': 'Obsolete' in m['attrs'],
             'pathParams': path_params, 'queryParams': query_params, 'headerParams': header_params,
             'body': body, 'response': response, 'returnType': ret,
@@ -1091,7 +1149,8 @@ def scan(root, base_url_hint=None):
                     description = vals[1] if len(vals) > 1 else ''
                 add_route(ci, m, verb, path, cname, version, summary, description,
                           class_public or bool(PUBLIC_ATTR_RE.search(m['attrs'])))
-    for r in minimal.MinimalApi(proj, sys.modules[__name__]).routes():
+    api = minimal.MinimalApi(proj, sys.modules[__name__])
+    for r in (*api.routes(), *frameworks.routes(proj, sys.modules[__name__], api)):
         vm = re.search(r'/v(\d+)(?:/|$)', r['path'], re.I)
         add_route(r['ci'], r['m'], r['verb'], r['path'].replace('{version:apiVersion}', '1'), r['group'], f'v{vm.group(1)}' if vm else 'v1',
                   r['summary'], r['description'], r['public'], r)
