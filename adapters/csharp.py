@@ -4,9 +4,13 @@ Fluxo rastreado: Controller, minimal API, FastEndpoints ou Wolverine -> (campos 
 -> Commands enviados ao mediator -> Handler.Handle(Command) -> Repositórios ou DbContext -> tabelas.
 """
 import bisect
+import hashlib
 import os
+import pickle
 import re
 import sys
+import threading
+import zlib
 
 from . import ef, frameworks, minimal
 
@@ -171,6 +175,63 @@ class ClassInfo:
 
 
 FILE_CACHE = {}  # pasta -> {arquivo: (data e tamanho, o que foi lido)}
+CACHE_DIR = None  # onde guardar o que foi lido, para abrir mais rápido depois; None não grava nada
+DISK_LOCK = threading.Lock()
+SAVING = []  # gravações em andamento
+
+
+def disk_path(root):
+    return os.path.join(CACHE_DIR, hashlib.sha1(os.path.normcase(root).encode()).hexdigest()[:16] + '.bin')
+
+
+def disk_key():
+    """Muda quando o leitor muda, para não usar o que foi lido por outra versão do RouteDoc ou do Python."""
+    h = hashlib.sha1(sys.version.encode())
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ('csharp.py', 'minimal.py'):
+        with open(os.path.join(here, name), 'rb') as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
+def disk_load(root):
+    if not CACHE_DIR:
+        return {}
+    try:
+        with open(disk_path(root), 'rb') as f:
+            if f.read(40).decode() != disk_key():
+                return {}
+            return pickle.loads(zlib.decompress(f.read()))
+    except Exception:  # noqa: BLE001 - arquivo ausente ou estragado: lê o código de novo
+        return {}
+
+
+def disk_save(root, files):
+    """Guarda em segundo plano, para não atrasar a tela."""
+    if not CACHE_DIR:
+        return
+    path = disk_path(root)
+
+    def run():
+        with DISK_LOCK:
+            if files is None or FILE_CACHE.get(root) is not files:
+                return  # já há uma leitura mais nova, ou a pasta saiu da lista
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path + '.tmp', 'wb') as f:
+                    f.write(disk_key().encode() + zlib.compress(pickle.dumps(files, pickle.HIGHEST_PROTOCOL), 1))
+                os.replace(path + '.tmp', path)
+            except Exception as e:  # noqa: BLE001 - sem espaço ou sem permissão: segue sem guardar
+                print('[routedoc] leitura não guardada:', e)
+
+    SAVING[:] = [t for t in SAVING if t.is_alive()]
+    SAVING.append(threading.Thread(target=run))
+    SAVING[-1].start()
+
+
+def wait_saved():
+    for t in list(SAVING):
+        t.join()
 
 
 def is_link(e):
@@ -179,8 +240,13 @@ def is_link(e):
 
 
 def forget(root):
-    """Libera a memória de uma pasta que saiu da lista."""
-    FILE_CACHE.pop(os.path.abspath(root), None)
+    """Libera a memória e apaga o que foi guardado de uma pasta que saiu da lista."""
+    root = os.path.abspath(root)
+    FILE_CACHE.pop(root, None)
+    if CACHE_DIR:
+        with DISK_LOCK:
+            if os.path.exists(disk_path(root)):
+                os.remove(disk_path(root))
 
 
 def cs_files(root):
@@ -284,7 +350,10 @@ class CSharpProject:
     # ---------- indexação ----------
     def _load(self):
         """Junta o que cada arquivo declara. Só lê de novo os arquivos que mudaram desde a última análise."""
-        old, now = FILE_CACHE.get(self.root, {}), {}
+        old, now = FILE_CACHE.get(self.root), {}
+        if old is None:
+            old = disk_load(self.root)
+        changed = False
         for path, stamp in cs_files(self.root):
             self.files.append(path)
             hit = old.get(path)
@@ -292,7 +361,7 @@ class CSharpProject:
                 piece = read_file(path, self.root)
                 if piece is None:
                     continue
-                hit = (stamp, piece)
+                hit, changed = (stamp, piece), True
             now[path] = hit
             f = hit[1]
             for info in f['classes']:
@@ -316,6 +385,7 @@ class CSharpProject:
             if f['map']:
                 self.map_sources.append(f['map'])
         FILE_CACHE[self.root] = now
+        self.unsaved = changed or len(now) != len(old)
 
     def _wolverine_handlers(self):
         """Wolverine liga a mensagem ao método pelo nome da classe e pelo primeiro parâmetro, sem interface."""
@@ -1154,7 +1224,7 @@ def scan(root, base_url_hint=None):
         vm = re.search(r'/v(\d+)(?:/|$)', r['path'], re.I)
         add_route(r['ci'], r['m'], r['verb'], r['path'].replace('{version:apiVersion}', '1'), r['group'], f'v{vm.group(1)}' if vm else 'v1',
                   r['summary'], r['description'], r['public'], r)
-    return {
+    out = {
         'project': os.path.basename(os.path.dirname(os.path.abspath(root))) if os.path.basename(root) == 'src' else os.path.basename(os.path.abspath(root)),
         'stack': 'ASP.NET Core (C#)',
         'auth': detect_auth(proj),
@@ -1164,6 +1234,9 @@ def scan(root, base_url_hint=None):
         'types': build_types(proj, routes),
         'stats': {'files': len(proj.files), 'classes': sum(len(v) for v in proj.classes.values()), 'routes': len(routes)},
     }
+    if proj.unsaved:  # só no fim, para não disputar tempo com a análise
+        disk_save(proj.root, FILE_CACHE.get(proj.root))
+    return out
 
 
 def detect_auth(proj):

@@ -83,6 +83,7 @@ def signature(src):
 URL_TTL = 300        # segundos até conferir de novo um Swagger online
 SLIM_ABOVE = 300     # acima disso, a lista vai leve e o detalhe de cada rota vai sob demanda
 SPEC_CACHE = os.path.join(HERE, '.cache', 'online')
+CODE_CACHE = os.path.join(HERE, '.cache', 'codigo')  # o que já foi lido de cada pasta, para abrir mais rápido
 
 
 @contextlib.contextmanager
@@ -173,6 +174,7 @@ class Project:
         det = detect_folder(self.source)
         if det == 'csharp':
             from adapters import csharp
+            csharp.CACHE_DIR = CODE_CACHE
             data = csharp.scan(self.source)
             if self.focus:
                 f = os.path.normcase(os.path.abspath(self.focus)) + os.sep
@@ -331,6 +333,7 @@ class Registry:
             self.save()
             if p and p.kind == 'folder' and all(x.source != p.source for x in self.projects.values()):
                 from adapters import csharp
+                csharp.CACHE_DIR = CODE_CACHE
                 csharp.forget(p.source)
             if p and os.path.exists(p._cache_path()):
                 os.remove(p._cache_path())

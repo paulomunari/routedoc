@@ -496,6 +496,52 @@ public static class PedidoEndpoints
             self.assertEqual(r['tableOps'], {'tb_pedido': 'W', 'tb_cliente': 'R'})
 
 
+class LeituraGuardadaEmDisco(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(setattr, csharp, 'CACHE_DIR', csharp.CACHE_DIR)
+        csharp.CACHE_DIR = os.path.join(self.tmp, 'cache')
+        self.pasta = os.path.join(self.tmp, 'api')
+        shutil.copytree(EXEMPLO, self.pasta)
+        self.antes = csharp.scan(self.pasta)
+        csharp.wait_saved()
+
+    def reabrir(self):
+        """Como se o RouteDoc tivesse sido fechado e aberto de novo. Devolve (análise, arquivos lidos)."""
+        csharp.FILE_CACHE.clear()
+        lidos, original = [], csharp.read_file
+        csharp.read_file = lambda p, r: lidos.append(p) or original(p, r)
+        try:
+            return csharp.scan(self.pasta), lidos
+        finally:
+            csharp.wait_saved()
+            csharp.read_file = original
+
+    def test_reabre_sem_ler_de_novo(self):
+        self.assertEqual(self.reabrir(), (self.antes, []))
+
+    def test_le_so_o_que_mudou(self):
+        alvo = os.path.join(self.pasta, 'src', 'Loja.Api', 'Controllers', 'ProdutosController.cs')
+        with open(alvo, 'a', encoding='utf-8') as f:
+            f.write('\n// fim')
+        self.assertEqual(self.reabrir()[1], [alvo])
+
+    def test_arquivo_estragado_ou_de_outra_versao(self):
+        guardado = csharp.disk_path(os.path.abspath(self.pasta))
+        for lixo in (b'', b'x' * 200, csharp.disk_key().encode() + b'lixo'):
+            with open(guardado, 'wb') as f:
+                f.write(lixo)
+            depois, lidos = self.reabrir()
+            self.assertEqual(depois, self.antes)
+            self.assertTrue(lidos)
+
+    def test_projeto_removido_apaga_o_que_foi_guardado(self):
+        self.assertEqual(len(os.listdir(csharp.CACHE_DIR)), 1)
+        csharp.forget(self.pasta)
+        self.assertEqual(os.listdir(csharp.CACHE_DIR), [])
+
+
 class LeituraDoCodigo(unittest.TestCase):
     def test_chaves_dentro_de_texto_nao_contam(self):
         for txt, fim in (('{ a("}"); { } }x', 14), ('{ "\\"}" }', 8), ('{ "aberta', 8), ('{ { }', 4)):
@@ -777,6 +823,9 @@ class MudancaNoCodigo(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             antes, snaps.BASE = snaps.BASE, os.path.join(tmp, 'cache')
             self.addCleanup(setattr, snaps, 'BASE', antes)
+            self.addCleanup(setattr, csharp, 'CACHE_DIR', csharp.CACHE_DIR)
+            self.addCleanup(setattr, routedoc, 'CODE_CACHE', routedoc.CODE_CACHE)
+            routedoc.CODE_CACHE = os.path.join(tmp, 'codigo')
             pasta = os.path.join(tmp, 'api')
             shutil.copytree(EXEMPLO, pasta)
             p = routedoc.Project('m1', 'Loja', pasta)
@@ -786,6 +835,7 @@ class MudancaNoCodigo(unittest.TestCase):
             self.assertEqual(len(p.get(wait=False)['routes']), n)  # ainda não é hora de olhar a pasta
             p.next_look = 0
             self.assertLess(len(p.get(wait=False)['routes']), n)
+            csharp.wait_saved()
 
 
 class ReleituraParcial(unittest.TestCase):
