@@ -2,6 +2,7 @@
 
 O nome da tabela segue a ordem do EF: ToTable("x"), depois [Table("x")], depois o nome da propriedade DbSet.
 """
+import functools
 import re
 
 from .minimal import arg_spans, chain, closing, mask_strings, statement_end
@@ -22,6 +23,7 @@ def snake(s):
     return re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', s).lower()
 
 
+@functools.lru_cache(maxsize=20000)
 def unwrap(t):
     """List<Pedido>, Pedido[], Task<Pedido?> -> Pedido."""
     t = re.sub(r'\s+', '', t or '')
@@ -41,6 +43,16 @@ def merge(ops, table, op):
         ops[table] = 'W' if op == 'W' or ops.get(table) == 'W' else 'R'
 
 
+# classe do projeto que fala com o banco, pelo nome ou pelo que usa
+DATA_CLASS_RE = re.compile(r'DB|Banco|Orm|Dao|Database|Repositor|Conexao|Connection|UnitOfWork|Sql|Dados|^I?Db|Db$')
+DATA_BODY_RE = re.compile(r'\b(?:I?Db(?:Connection|Command|Set|Context)|\w+(?:DbContext|SqlConnection|SqlCommand|DataReader)|ExecuteNonQuery|ExecuteReader\w*)\b')
+# numa classe de nome qualquer, só estes nomes indicam banco; Adicionar pode ser de uma fila ou lista
+SAVE_RE = re.compile(r'^(?:Salvar|Save|Insert|Inserir|Update|Atualizar|Delete|Deletar|Excluir|Gravar|Persist|Upsert|Merge)', re.I)
+MEMORY_CLASS_RE = re.compile(r'(?:Fila|Queue|Cache|Lista?|Pilha|Stack|Colecao|Collection|Evento?|Bus|Serializer|Serializador|Json|Xml|Http|Client|Api|Log|Logger|Session|Sessao|Storage|Arquivo|File|Memoria|Memory)s?(?![a-z])')
+NOT_DATA_RE = re.compile(r'^(?:Map|Mapear|Conver|Deserial|Serial|Parse|Clon|Cast|OfType|Valid|To[A-Z]|Resolve|GetService|GetRequired|Set$|Log)')
+GENERIC_CALL_RE = re.compile(r'(?<![\w.])(?:(\w+)(?:\s*\.\s*([A-Z]\w*))?\s*[?!]?\.\s*)?([A-Z]\w*)\s*(?:<\s*((?:[\w.]|<[\w.]+>)+)\s*>)?\s*\(')
+
+
 class EntityFramework:
     def __init__(self, proj, cs):
         self.p, self.cs = proj, cs
@@ -49,12 +61,14 @@ class EntityFramework:
         self.columns = {}    # entidade -> {propriedade: coluna}
         self.by_set = {}     # entidade -> nome da propriedade DbSet
         self.assumed = {}    # entidade sem DbSet, vista numa navegação ou em Set<T>()
-        self._class_vars, self._props = {}, {}
+        self._class_vars, self._props, self._methods = {}, {}, {}
+        self._generics, self._data = None, {}
         self._load()
         known = ''.join(re.escape(n) + '|' for n in sorted(self.contexts, key=len, reverse=True))
-        self.type_rx = r'(?:\w+\s*\.\s*)*\b(' + known + r'\w*DbContext)\b'
+        self.hint_rx = re.compile('DbContext' + ''.join('|' + re.escape(n) for n in self.contexts))
+        self.type_rx = r'(?<!\w)(' + known + r'\w*DbContext)\b'
         self.var_rx = re.compile(self.type_rx + r'\s*\??\s+(\w+)\s*(?=[;={,)]|$)')
-        self.made_rx = re.compile(r'\b(\w+)\s*=\s*(?:await\s+)?(?:new\s+' + self.type_rx + r'\s*[({]|[^;=]*?\.\s*(?:GetRequiredService|GetService|Resolve)\s*<\s*' + self.type_rx
+        self.made_rx = re.compile(r'\b(\w+)\s*=\s*(?:await\s+)?(?:new\s+(?:\w+\s*\.\s*)*' + self.type_rx + r'\s*[({]|[^;=]*?\.\s*(?:GetRequiredService|GetService|Resolve)\s*<\s*' + self.type_rx
                                   + r'\s*>|[\w.]+\s*\.\s*CreateDbContext(?:Async)?\s*\()')
 
     # ---------- o que o projeto declara ----------
@@ -175,21 +189,142 @@ class EntityFramework:
             if bc and bc.kind != 'interface':
                 out.update(self.class_vars(bc, seen))
         for text in (ci.ctor, ci.body):
-            if 'Context' in text or self.contexts:
+            if self.hint_rx.search(text):
                 out.update((m.group(2), m.group(1)) for m in self.var_rx.finditer(text))
         return out
+
+    def generic_usage(self, ci, m, fields, real):
+        """Acesso próprio ao banco com métodos genéricos: Banco.Atual.Primeiro<Livro>() lê e Salvar(livro) grava a tabela de Livro."""
+        body, ops, first = m['body'], {}, None
+        mask, types = mask_strings(body), None
+        for x in GENERIC_CALL_RE.finditer(mask):
+            left, member, name, gen = x.groups()
+            if not left or left in ('this', 'base'):
+                target = ci.name if not member else None
+            elif member:
+                target = self.p.static_member(left, member)
+            else:
+                target = fields.get(left) or (left if left in self.p.classes else None)
+                if not target and name in self._generic_names():  # var banco = new Banco(); banco.Salvar(livro)
+                    types = types if types is not None else self._var_types(ci, m, fields, mask, real)
+                    target = types.get(left)
+            if not target:
+                continue
+            _, tm = self._data_method(target, name)
+            if not tm or NOT_DATA_RE.search(name) or re.search(r'\bnew\s+$', mask[max(0, x.start() - 8):x.start()]):
+                continue
+            if gen:
+                entity = real(gen)
+            else:
+                spans = arg_spans(mask, x.end(), closing(mask, x.end() - 1))
+                arg = mask[slice(*spans[0])].strip() if spans else ''
+                want = next(iter(self.cs.parse_params(tm['params'])), None)
+                if not arg or not want or not (tm['generic'] or want['type'] == 'object' or self._is_base(want['type'])):
+                    continue
+                if types is None:
+                    types = self._var_types(ci, m, fields, mask, real)
+                entity = types.get(arg) or self._value_type(ci, arg, fields, types, real)
+            table = self.table(entity) if entity else None
+            if table:
+                first = first or entity
+                op = 'W' if self.cs.WRITE_METHOD_RE.match(name) else 'R'
+                if re.match(r'Execut', name, re.I):  # Executar<Livro>("SELECT ..."): quem diz é o SQL
+                    sql = body[x.end():closing(mask, x.end() - 1)]
+                    sql = sql if self.cs.SQL_VERB_RE.search(sql) else body
+                    if self.cs.SQL_VERB_RE.search(sql):
+                        op = 'W' if re.search(r'\b(?:INSERT|UPDATE|DELETE|REPLACE|MERGE)\b', sql, re.I) else 'R'
+                merge(ops, table, op)
+        return ops, first
+
+    def _generic_names(self):
+        """Nomes de todos os métodos genéricos do projeto, para não procurar o tipo de toda variável."""
+        if self._generics is None:
+            self._generics = {n for infos in self.p.classes.values() for c in infos if c.kind != 'interface'
+                              for n in re.findall(r'\b([A-Z]\w*)\s*<\s*T\w*\s*>\s*\(', c.body)}
+        return self._generics
+
+    def _data_method(self, target, name):
+        key = (target, name)
+        if key not in self._methods:
+            ci, m = self.p.find_method(self.p.impl_of(target), name)
+            generic = False
+            if m:
+                generic = any(x['name'] == name and '<' in x['decl'].rsplit(name, 1)[-1] for x in self.p.methods(ci))
+                if not (DATA_CLASS_RE.search(target) or self._is_data(ci)):
+                    m = None
+            self._methods[key] = (ci, {**m, 'generic': generic}) if m else (None, None)
+        return self._methods[key]
+
+    def _is_data(self, ci):
+        key = (ci.abspath, ci.off)
+        if key not in self._data:  # classes podem ter milhares de linhas: olha uma vez só
+            self._data[key] = bool(DATA_CLASS_RE.search(ci.name) or self._reads_and_writes(ci) or DATA_BODY_RE.search(ci.body))
+        return self._data[key]
+
+    def _reads_and_writes(self, ci):
+        """Classe com nome qualquer que tem métodos genéricos para ler e para gravar: Primeiro<T>() e Salvar<T>(x)."""
+        if MEMORY_CLASS_RE.search(ci.name):
+            return False
+        names = [x['name'] for x in self.p.methods(ci) if '<' in x['decl'].rsplit(x['name'], 1)[-1] and not NOT_DATA_RE.search(x['name'])]
+        return any(map(SAVE_RE.match, names)) and any(not self.cs.WRITE_METHOD_RE.match(n) for n in names)
+
+    def _is_base(self, typ):
+        """Classe do projeto sem tabela própria, como EntidadeBase."""
+        ci = self.p.cls(typ)
+        return bool(ci) and not self.table(typ)
+
+    def _value_type(self, ci, value, fields, types, real):
+        """Entidade de uma expressão: new Livro(), Primeiro<Livro>(), Montar(), lista.First() ou pedido.Cliente."""
+        value = re.sub(r'^\s*(?:await\s+|\(\s*await\s+)?', '', value or '')
+        m = re.match(r'new\s+([\w.]+(?:<[\w.<>]+>)?)', value) or re.match(r'\(\s*([\w.]+)\s*\)\s*\w', value)
+        if m:
+            return real(m.group(1))
+        m = re.match(r'(?:this\s*\.\s*)?((?:\w+\s*[?!]?\.\s*)*)(\w+)\s*(?:<\s*([\w.<>]+?)\s*>\s*)?(\()?', value)
+        if not m:
+            return None
+        path, name = re.findall(r'\w+', m.group(1)), m.group(2)
+        if m.group(3) and m.group(4):
+            return real(m.group(3))
+        if path and types.get(path[0]):  # lista.First(), pedido.Cliente
+            if m.group(4):
+                _, tm = self.p.find_method(types[path[0]], name) if len(path) == 1 else (None, None)
+                if tm:  # var d = new Dados(); d.Gerar()
+                    return real(tm['ret'])
+                return types[path[0]] if re.match(r'(?:First|Single|Last|Find|Where|ToList|OrderBy|Take|Skip|ElementAt|Distinct|Clone)', name) else None
+            t = self.props(types[path[0]]).get(name) if len(path) == 1 else None
+            return real(t[0]) if t else None
+        if not m.group(4):
+            return types.get(name) if not path else None
+        target = ci.name if not path else fields.get(path[-1]) or (self.p.static_member(path[-2], path[-1]) if len(path) > 1 else None) or path[-1]
+        _, tm = self.p.find_method(self.p.impl_of(target), name)
+        return real(tm['ret']) if tm else None
+
+    def _var_types(self, ci, m, fields, mask, real):
+        types = {p['csname']: real(p['type']) for p in self.cs.parse_params(m['params'])}
+        for x in re.finditer(r'\b([\w.]+(?:<[\w.<>,\s]*>)?\??)\s+(\w+)\s*(?:;|=\s*(?![=>])([^;]*))', mask):
+            typ, var, value = x.groups()
+            if typ in ('return', 'await', 'new', 'throw'):
+                continue
+            if not types.get(var):
+                types[var] = real(typ) if typ != 'var' else self._value_type(ci, value, fields, types, real)
+        for x in re.finditer(r'\bforeach\s*\(\s*([\w.<>]+)\s+(\w+)\s+in\s+([^;{]*)', mask):
+            types[x.group(2)] = real(x.group(1)) if x.group(1) != 'var' else self._value_type(ci, x.group(3), fields, types, real)
+        return types
 
     def usage(self, ci, m, scope, owner=None):
         """({tabela: 'R' ou 'W'}, primeira entidade) usados no corpo de um método."""
         body, ops, first = m['body'], {}, None
         names = dict(self.class_vars(ci))
-        names.update((v, self.cs.base_name(t)) for v, t in scope.items() if self.cs.base_name(t) in self.contexts or self.cs.base_name(t).endswith('DbContext'))
-        names.update((x.group(2), x.group(1)) for x in self.var_rx.finditer(m['params']))
-        if 'ontext' in body:
+        for v, t in scope.items():
+            t = self.cs.base_name(t)
+            if t in self.contexts or t.endswith('DbContext'):
+                names[v] = t
+        if self.hint_rx.search(m['params']):
+            names.update((x.group(2), x.group(1)) for x in self.var_rx.finditer(m['params']))
+        if 'CreateDbContext' in body or self.hint_rx.search(body):
             for x in self.made_rx.finditer(body):
                 names[x.group(1)] = x.group(2) or x.group(3) or next(iter(self.contexts), 'DbContext')
-        params = self.cs.parse_params(m['params'])
-        if not names or not body.strip():
+        if not body.strip():
             return ops, first
         generic = [g for c in (owner, ci) if c for b in c.bases for g in re.findall(r'[<,]\s*(\w+)\s*(?=[,>])', b) if self.p.cls(g)]
 
@@ -200,8 +335,11 @@ class EntityFramework:
                 return t
             return generic[0] if generic and re.fullmatch(r'T\w*', t) else None
 
+        ops, first = self.generic_usage(ci, m, scope, real)
+        if not names:
+            return ops, first
         mask = mask_strings(body)
-        types = {p['csname']: real(p['type']) for p in params}
+        types = {v: t for v, t in self._var_types(ci, m, scope, mask, real).items() if t}
         tracked, uses = set(), []
         for x in re.finditer(r'(?<![\w.])(?:this\s*\.\s*)?(' + '|'.join(map(re.escape, names)) + r')\s*[?!]?\.\s*(\w+)', mask):
             prop, sets = x.group(2), self.contexts.get(names[x.group(1)], {})

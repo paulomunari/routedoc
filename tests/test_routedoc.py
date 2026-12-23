@@ -496,6 +496,274 @@ public static class PedidoEndpoints
             self.assertEqual(r['tableOps'], {'tb_pedido': 'W', 'tb_cliente': 'R'})
 
 
+LIVRARIA = """
+public class LojaContext : DbContext { public DbSet<Livro> Livros { get; set; } public DbSet<Autor> Autores { get; set; } }
+[Table("livros")] public class Livro { public int Id { get; set; } }
+[Table("autores")] public class Autor { public int Id { get; set; } }
+public class Repository<T> where T : class
+{
+    protected readonly LojaContext _db;
+    public virtual void Salvar(T e) { _db.Set<T>().Add(e); _db.SaveChanges(); }
+    public virtual bool Deletar(T e) => Orm.Atual.Deletar(e);
+}
+public interface ILivroRepository { } public interface IAutorRepository { }
+public class LivroRepository : Repository<Livro>, ILivroRepository
+{
+    public List<Autor> Autores() => _db.Set<Autor>().ToList();
+    public void Novo(Livro l) { base.Salvar(l); }
+}
+public class AutorRepository : Repository<Autor>, IAutorRepository { }
+public class LivroService { private readonly ILivroRepository _r; public List<Livro> Listar() { return Banco.Ler("SELECT id FROM livros"); } }
+public class LivroVm { public string Nome { get; set; } }
+public class Banco { public static Banco Atual { get; } = new Banco(); public int Primeiro() { return Ler("SELECT id FROM livros"); } }
+"""
+
+
+class CasosDeProjetoReal(unittest.TestCase):
+    def rota(self, acao, membros='', classe='', outros=''):
+        _, rotas = ler_projeto(self, Livraria=LIVRARIA + outros, Api=classe + """
+[ApiController, Route("api/{loja}/itens")]
+public class ItensController : ControllerBase
+{
+    private readonly ILivroRepository _livros; private readonly IAutorRepository _autores; private readonly LojaContext _db; private readonly LivroService _s;
+    """ + membros + '\n    ' + acao + '\n}')
+        self.assertEqual(len(rotas), 1)
+        return next(iter(rotas.values()))
+
+    def tabelas(self, corpo, membros='', outros=''):
+        return self.rota('[HttpPost] public IActionResult Rodar() { ' + corpo + ' }', membros, outros=outros)['tableOps']
+
+    def test_mesmo_metodo_herdado_por_varios_repositorios(self):
+        self.assertEqual(self.tabelas('_livros.Salvar(new Livro()); _autores.Salvar(new Autor()); return Ok();'), {'livros': 'W', 'autores': 'W'})
+        self.assertEqual(self.tabelas('_livros.Novo(new Livro()); return Ok();'), {'livros': 'W'})
+
+    def test_deletar_grava_e_tabela_principal_nao_sobra(self):
+        self.assertEqual(self.tabelas('_livros.Deletar(new Livro()); return Ok();'), {'livros': 'W'})
+        self.assertEqual(self.tabelas('return Ok(_livros.Autores());'), {'autores': 'R'})
+
+    def test_servico_por_propriedade_e_por_objeto_estatico(self):
+        for prop in ('private LivroService Servico { get { return _s; } }', 'private LivroService Servico => _s;'):
+            self.assertEqual(self.tabelas('return Ok(Servico.Listar());', prop), {'livros': 'R'}, prop)
+        self.assertEqual(self.tabelas('return Ok(Banco.Atual.Primeiro());'), {'livros': 'R'})
+
+    def test_tupla_dentro_de_tupla_e_metodo_generico(self):
+        self.assertEqual(self.tabelas('return Ok(Buscar());', """private async Task<(List<(Livro Item, DateTime? Em)> Itens, int Total)> Buscar()
+    { var l = await _db.Livros.ToListAsync(); return default; }"""), {'livros': 'R'})
+        for chamada in ('Executar(new Livro())', 'Executar<Livro>(new Livro())'):
+            self.assertEqual(self.tabelas(chamada + '; return Ok();', """private async Task Executar<T>(T l) where T : Livro
+    { _db.Livros.Add(l); await _db.SaveChangesAsync(); }"""), {'livros': 'W'}, chamada)
+
+    def test_fluxo_fundo_e_aviso_de_corte(self):
+        def passos(n):
+            return ''.join(f'public interface IPasso{i} {{ }} public class Passo{i} : IPasso{i} {{ private readonly IPasso{i + 1} _p; public void Fazer() {{ _p.Fazer(); }} }}\n' for i in range(1, n)) + \
+                f'public interface IPasso{n} {{ }} public class Passo{n} : IPasso{n} {{ private readonly LojaContext _db; public void Fazer() {{ _db.Livros.Add(new Livro()); }} }}'
+        acao = '[HttpPost] public IActionResult Rodar() { _p.Fazer(); return Ok(); }'
+        r = self.rota(acao, 'private readonly IPasso1 _p;', outros=passos(6))
+        self.assertEqual((r['tableOps'], r['cut']), ({'livros': 'W'}, False))
+        self.assertTrue(self.rota(acao, 'private readonly IPasso1 _p;', outros=passos(12))['cut'])
+
+    def test_sql_em_pedacos(self):
+        for sql, esperado in (
+                (('SELECT l.id, a.nome ', 'FROM livros l ', 'LEFT JOIN autores a ON a.id = l.autor_id'), {'livros': 'R', 'autores': 'R'}),
+                (('DELETE ', 'FROM livros ', 'WHERE id = @id'), {'livros': 'W'}),
+                (('DELETE FROM livros WHERE autor_id IN (SELECT id FROM autores)',), {'livros': 'W', 'autores': 'R'}),
+                (('INSERT INTO livros (id) VALUES (1) ON DUPLICATE KEY UPDATE nome = 1',), {'livros': 'W'}),
+                (('SELECT id FROM livros FOR UPDATE', 'skip'), {'livros': 'R'}),
+                (('WITH novos AS (SELECT id FROM livros) SELECT id FROM novos',), {'livros': 'R'}),
+                (('SELECT EXTRACT(YEAR FROM criado_em) FROM livros',), {'livros': 'R'}),
+                (('SELECT 1 FROM information_schema.columns',), {}),
+                (('SELECT id FROM Livros',), {'livros': 'R'}),
+                (('from cache', 'SELECT id FROM livros'), {'livros': 'R'}),
+                (('select l.id ', 'from livros l ', 'left join autores a on a.id = l.id'), {'livros': 'R', 'autores': 'R'}),
+                (('SELECT l.id FROM livros l, autores AS a WHERE 1 = 1',), {'livros': 'R', 'autores': 'R'}),
+                (('SELECT id FROM livros ORDER BY id, nome',), {'livros': 'R'}),
+                (('SELECT l.id FROM livros l', ', autores a', ' WHERE 1 = 1'), {'livros': 'R', 'autores': 'R'}),
+                (('SELECT l.id', ', l.nome', ' FROM livros l'), {'livros': 'R'}),
+                (('Removed item from list', 'Join us on Monday'), {})):
+            corpo = ''.join(f'sql.Append("{x}"); ' for x in sql) + 'return Ok();'
+            self.assertEqual(self.tabelas(corpo), esperado, sql)
+
+    def test_acesso_proprio_com_metodo_generico(self):
+        banco = """
+public class Dados {
+  public static Dados Atual { get; } = new Dados();
+  public T Primeiro<T>() { return default; }
+  public T Converter<T>(string s) { return default; }
+  public bool Salvar<T>(T x) { return true; }
+  public bool Baixar(int id) { Livro l = Primeiro<Livro>(); l.Id = id; return Salvar(l); }
+}
+public class Texto { public static Texto Atual { get; } = new Texto(); public T Ler<T>(string s) { return default; } }"""
+        for corpo, esperado in (('return Ok(Dados.Atual.Baixar(1));', {'livros': 'W'}), ('return Ok(Dados.Atual.Primeiro<Autor>());', {'autores': 'R'}),
+                                ('var a = Dados.Atual.Primeiro<Autor>(); Dados.Atual.Salvar(a); return Ok();', {'autores': 'W'}),
+                                ('return Ok(Dados.Atual.Converter<Livro>("x"));', {}), ('return Ok(Texto.Atual.Ler<Livro>("x"));', {}),
+                                ('return Ok(Dados.Atual.Primeiro<LivroVm>());', {})):
+            self.assertEqual(self.tabelas(corpo, outros=banco), esperado, corpo)
+
+    def test_acesso_proprio_com_qualquer_nome_de_classe(self):
+        base = 'public T Primeiro<T>() { return default; } public bool Salvar<T>(T x) { return true; } public int Executar<T>(string sql) { return 0; }'
+        for nome in ('Banco', 'LojaDBController', 'Gerente', 'CatalogoLoja', 'ClienteGerente'):
+            for metodos, esperado in (
+                    ('public bool Baixar(int id) { Livro l = Primeiro<Livro>(); l.Id = id; return Salvar(l); }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { return Baixar(id, "loja"); } public bool Baixar(int id, string origem) { var l = Primeiro<Livro>(); return Salvar(l); }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { return Baixar("x"); } public bool Baixar(string origem) { return Salvar(new Livro()); }', {'livros': 'W'}),
+                    ('private Livro Montar() { return new Livro(); } public bool Baixar(int id) { var l = Montar(); return Salvar(l); }', {'livros': 'W'}),
+                    ('private List<Livro> Montar() { return null; } public bool Baixar(int id) { foreach (var l in Montar()) Salvar(l); return true; }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { Executar<Livro>("SELECT * FROM livros"); return true; }', {'livros': 'R'}),
+                    ('public bool Baixar(int id) { Executar<Livro>("DELETE FROM livros"); return true; }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { var d = new Montador(); var l = d.Gerar(id); return Salvar(l); }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { var d = new Montador(); return Salvar(d.Gerar(id)); }', {'livros': 'W'}),
+                    ('public bool Baixar(int id) { return id > 0 && Baixar(id - 1); }', {})):
+                extra = f'\npublic class {nome}X {{ public static {nome}X Atual {{ get; }} = new {nome}X(); {base} {metodos} }}\npublic class Montador {{ public Livro Gerar(int n) {{ return new Livro(); }} }}'
+                self.assertEqual(self.tabelas(f'return Ok({nome}X.Atual.Baixar(1));', outros=extra), esperado, nome + metodos)
+
+    def test_banco_guardado_em_variavel_e_fila_em_memoria(self):
+        banco = '\npublic class Banco2 { public T Primeiro<T>() { return default; } public bool Salvar<T>(T x) { return true; } }'
+        self.assertEqual(self.tabelas('var b = new Banco2(); b.Salvar(new Livro()); return Ok();', outros=banco), {'livros': 'W'})
+        for nome, grava in (('Fila', 'Adicionar'), ('Turma', 'Adicionar'), ('CacheLocal', 'Salvar')):
+            classe = f'\npublic class {nome} {{ public static {nome} Atual {{ get; }} = new {nome}(); public bool {grava}<T>(T x) {{ return true; }} public T Proximo<T>() {{ return default; }} }}'
+            self.assertEqual(self.tabelas(f'return Ok({nome}.Atual.{grava}(new Livro()));', outros=classe), {}, nome)
+
+    def test_classe_auxiliar_criada_no_metodo(self):
+        extra = """
+public class Dados { public object Registrar() { return Banco.Ler("INSERT INTO caixas (id) VALUES (1)"); } public string Formatar(string s) { return s.Trim(); } }
+public static class Caixa { public static object Registrar() { return Banco.Ler("INSERT INTO caixas (id) VALUES (1)"); } }
+public class Abertura { public Abertura(int id) { Banco.Ler("SELECT id FROM caixas"); } }
+public class Volta { public void Um() { var v = new Volta(); v.Dois(); } public void Dois() { var v = new Volta(); v.Um(); } }"""
+        for corpo, esperado in (('var d = new Dados(); d.Registrar();', {'caixas': 'W'}), ('Dados d = new(); d.Registrar();', {'caixas': 'W'}), ('new Dados().Registrar();', {'caixas': 'W'}),
+                                ('Caixa.Registrar();', {'caixas': 'W'}), ('var a = new Abertura(1);', {'caixas': 'R'}), ('Abertura a = new(1);', {'caixas': 'R'}), ('new Volta().Um();', {})):
+            self.assertEqual(self.tabelas(corpo + ' return Ok();', outros=extra), esperado, corpo)
+        extra += """
+public class Outro { public object Registrar() { return null; } }
+public class Consulta { private object _c; public Consulta() { _c = new ComandoCommand(); } public string Texto() { return "x"; } }"""
+        self.assertEqual(self.tabelas('if (_db == null) { var d = new Outro(); return Ok(d.Registrar()); } if (_db != null) { var d = new Dados(); d.ToString(); } return Ok();', outros=extra), {})
+        self.assertEqual(self.tabelas('if (_db == null) { var d = new Dados(); d.ToString(); } else { var d = Criar(); d.Registrar(); } return Ok();', 'private Outro Criar() { return new Outro(); }', extra), {})
+        self.assertEqual(self.tabelas('if (_db == null) { var d = new Outro(); d.Registrar(); } else { var d = new Dados(); d.Registrar(); } return Ok();', outros=extra), {'caixas': 'W'})
+        r = self.rota('[HttpGet] public IActionResult Rodar() { var q = new Consulta(); return Ok(q.Texto()); }', outros=extra)
+        self.assertEqual(len(r['flow']), 1)  # ComandoCommand é de fora do projeto
+        r = self.rota('[HttpGet] public IActionResult Rodar() { var d = new Dados(); return Ok(d.Formatar("x")); }', outros=extra)
+        self.assertEqual(len(r['flow']), 1)  # auxiliar que não chega ao banco não polui o fluxo
+
+    def test_nome_do_metodo_nao_vira_gravacao_sozinho(self):
+        extra = """
+public interface IEstanteRepository { }
+public class EstanteRepository : Repository<Livro>, IEstanteRepository {
+  public object CriarRelatorio() { return _db.Livros.ToList(); }
+  public object CriarComando(string sql) { return new Comando(sql); }
+  public object AtualizarNomes() { return _db.Autores.ToList(); }
+  public void Criar(Livro l) { Orm.Gravar(l); }
+}"""
+        for corpo, esperado in (('_e.CriarRelatorio();', {'livros': 'R'}), ('_e.CriarComando("x");', {'livros': 'R'}),
+                                ('_e.AtualizarNomes();', {'autores': 'R'}), ('_e.Criar(new Livro());', {'livros': 'W'})):
+            self.assertEqual(self.tabelas(corpo + ' return Ok();', 'private readonly IEstanteRepository _e;', extra), esperado, corpo)
+
+    def test_mensagens_nao_sao_sql(self):
+        for corpo, esperado in (
+                ('if (_db == null) throw new Exception("Falha ao ler FROM cache"); Banco.Ler("SELECT id FROM livros");', {'livros': 'R'}),
+                ('_logger.LogError("Falha FROM cache"); Banco.Ler("SELECT id FROM livros");', {'livros': 'R'}),
+                ('if (_db == null) return BadRequest("Falha FROM cache"); Banco.Ler("SELECT id FROM livros");', {'livros': 'R'}),
+                ('return Ok(Catalog.Ler("SELECT id FROM autores"));', {'autores': 'R'})):
+            self.assertEqual(self.tabelas(corpo + ' return Ok();'), esperado, corpo)
+
+    def test_tabela_em_constante(self):
+        membros = 'private const string Tab = "precos"; private const string Sql = "SELECT id FROM autores"; private static readonly string Fixa = "vendas";'
+        for corpo, esperado in (('Banco.Ler($"SELECT id FROM {Tab} t JOIN livros l ON l.id = t.id");', {'precos': 'R', 'livros': 'R'}),
+                                ('Banco.Ler("SELECT id FROM " + Tab + " t");', {'precos': 'R'}), ('Banco.Ler("DELETE FROM " + Fixa);', {'vendas': 'W'}),
+                                ('Banco.Ler(Sql);', {'autores': 'R'}), ('var t = "livros"; Banco.Ler($"SELECT id FROM {t}");', {'livros': 'R'})):
+            r = self.rota('[HttpGet] public IActionResult Rodar() { ' + corpo + ' return Ok(); }', membros)
+            self.assertEqual(r['tableOps'], esperado, corpo)
+            self.assertNotIn('sql-injection', [i['rule'] for i in r['issues']], corpo)  # constante não vem de quem chama
+        for acao in ('Rodar() { string Tab = Escolher(); Banco.Ler($"SELECT id FROM {Tab} t");', 'Rodar(string Tab) { Banco.Ler($"SELECT id FROM {Tab} t");'):
+            self.assertEqual(self.rota('[HttpGet] public IActionResult ' + acao + ' return Ok(); }', membros)['tableOps'], {}, acao)
+        self.assertEqual(self.tabelas('Banco.Ler(Sql2); return Ok();', 'private const string Col = "id"; private const string Sql2 = "SELECT " + Col + " FROM autores";'), {'autores': 'R'})
+        r = self.rota('[HttpGet] public IActionResult Rodar(string x) { Banco.Ler($"SELECT id FROM {Tab} WHERE n = \'{x}\'"); return Ok(); }', membros)
+        self.assertIn('sql-injection', [i['rule'] for i in r['issues']])
+
+    def test_tipo_da_resposta_em_atributo(self):
+        for attr, tipo in (('[ProducesResponseType(typeof(LivroVm), 200)]', 'LivroVm'), ('[SwaggerResponse(200, "ok", typeof(List<LivroVm>))]', 'List<LivroVm>'),
+                           ('[ProducesResponseType<LivroVm>(StatusCodes.Status200OK)]', 'LivroVm'), ('[ProducesResponseType(404, Type = typeof(LivroVm))]', None)):
+            r = self.rota(attr + ' [HttpGet] public IActionResult Um() => Ok(1);')
+            self.assertEqual(r['response'] and r['response']['type'], tipo, attr)
+
+    def test_acesso_com_filtro_proprio(self):
+        def filtro(corpo=''):
+            return 'public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { ' + corpo + ' c.Result = new UnauthorizedResult(); } }\n'
+        marca = 'public class RotaPublicaAttribute : Attribute { }\n'
+        nega = ('public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { '
+                'var livre = c.ActionDescriptor.EndpointMetadata.OfType<IAllowAnonymous>().Any(); if (!livre) ')
+
+        def outra(chamada, metodo):
+            return ('public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext pedido) { ' + chamada + ' } }\n'
+                    'public static class Porteiro { public static void ' + metodo + ' }\n')
+        libera = 'var livre = c.ActionDescriptor.EndpointMetadata.OfType<RotaPublicaAttribute>().Any(); if (livre) return;'
+        for nome, attrs, classes, aberta in (
+                ('AllowAnonymous sozinho', '[AllowAnonymous]', '', True),
+                ('AllowAnonymous com filtro', '[AllowAnonymous] [Chave]', filtro(), False),
+                ('AllowAnonymous que o filtro respeita', '[AllowAnonymous] [Chave]', filtro('if (c.Filters.Any(x => x is IAllowAnonymousFilter) || Tem<AllowAnonymousAttribute>(c)) { return; }'), True),
+                ('if (!livre) em volta', '[AllowAnonymous] [Chave]', nega + '{ if (chave != "x") c.Result = new UnauthorizedResult(); } } }\n', True),
+                ('if (!livre && ...)', '[AllowAnonymous] [Chave]', nega.replace('(!livre)', '(!livre && chave != "x")') + 'c.Result = new UnauthorizedResult(); } }\n', True),
+                ('if (!livre) e outro bloqueio fora', '[AllowAnonymous] [Chave]', nega + '{ } c.Result = new UnauthorizedResult(); } }\n', False),
+                ('filtro que só registra', '[AllowAnonymous] [Registro]', 'public class RegistroAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { Console.WriteLine(c.HttpContext.Request.Path); } }\n', True),
+                ('barra em outra classe', '[AllowAnonymous] [Chave]', outra('Porteiro.Barrar(pedido);', 'Barrar(AuthorizationFilterContext x) { x.Result = new UnauthorizedResult(); }'), False),
+                ('barra com HttpContext', '[AllowAnonymous] [Chave]', outra('Porteiro.Exigir(pedido.HttpContext);', 'Exigir(HttpContext h) { throw new Exception(); }'), False),
+                ('barra só com o texto da chave', '[AllowAnonymous] [Chave]', outra('var k = pedido.HttpContext.Request.Headers["k"]; Porteiro.Exigir(k);', 'Exigir(string k) { if (k == null) throw new Exception(); }'), False),
+                ('chama classe desconhecida', '[AllowAnonymous] [Chave]', outra('Externo.Exigir(pedido.HttpContext);', 'Nada() { }'), False),
+                ('chama classe que só anota', '[AllowAnonymous] [Chave]', outra('Porteiro.Anotar(pedido.HttpContext);', 'Anotar(HttpContext h) { Console.WriteLine(h.Request.Path); }'), True),
+                ('new() sem o nome da classe', '[AllowAnonymous] [Chave]', 'public class Cabecalho { public Cabecalho(HttpContext h) { } public static Cabecalho Criar(HttpContext h) => new(h); }\n'
+                 + filtro('var h = Cabecalho.Criar(c.HttpContext); if (c.HttpContext.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() != null) return;'), True),
+                *((f'construtor que barra: {novo}', '[AllowAnonymous] [Chave]', 'public class Cabecalho { public Cabecalho(HttpContext h) { if (h == null) throw new UnauthorizedAccessException(); } }\n'
+                   'public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { ' + novo + ' } }\n', False)
+                  for novo in ('Cabecalho h = new(c.HttpContext);', 'var h = new Cabecalho(c.HttpContext);')),
+                *((f'chamada comum: {c}', '[AllowAnonymous] [Chave]', 'public class Cabecalho { public Cabecalho(HttpContext h) { ' + c + ' } }\n'
+                   'public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { Cabecalho h = new(c.HttpContext); } }\n', True)
+                  for c in ('h.Items.TryGetValue("id", out var v); Token = v?.ToString();', 'Guid.TryParse(h.Request.Headers["t"], out var g);', 'if (h == null) throw new ArgumentNullException("h");')),
+                *((f'exige que a chave exista: {c}', '[AllowAnonymous] [Chave]', outra('string k = pedido.HttpContext.Request.Headers["t"]; Porteiro.Exigir(k);', 'Exigir(' + c + ' }'), False)
+                  for c in ('string chave) { if (chave == null) throw new ArgumentNullException(nameof(chave));', 'string? chave) { _k = chave ?? throw new ArgumentNullException(nameof(chave));')),
+                *((f'argumento que barra: {c}', '[AllowAnonymous] [Chave]', filtro(c), False)
+                  for c in ('if (c.HttpContext.Request.Headers["t"] != "x") throw new ArgumentException("chave");', 'var t = c.HttpContext.Request.Headers["t"][0] ?? throw new ArgumentNullException("t");')),
+                ('construtor que só confere o argumento', '[AllowAnonymous] [Chave]', 'public class Cabecalho { public Cabecalho(HttpContext h) { _h = h ?? throw new ArgumentNullException("h"); } }\n'
+                 'public class ChaveAttribute : Attribute, IAuthorizationFilter { public void OnAuthorization(AuthorizationFilterContext c) { var h = new Cabecalho(c.HttpContext); } }\n', True),
+                ('barra antes de liberar', '[AllowAnonymous] [Chave]', filtro('if (Bloqueado) c.Result = new ForbidResult(); if (Tem<AllowAnonymousAttribute>(c)) return;'), False),
+                ('marca que não libera', '[RotaPublica] [Chave]', filtro() + marca, False),
+                ('marca que o filtro respeita', '[RotaPublica, Chave]', filtro(libera) + marca, True),
+                ('marca sem filtro', '[RotaPublica]', marca, False),
+                ('marca de biblioteca', '[RotaPublica]', '', True),
+                ('sem marca', '', '', False)):
+            r = self.rota(attrs + ' [HttpGet] public IActionResult Um() { return Ok(); }', classe=classes)
+            self.assertEqual(r['public'], aberta, nome)
+
+    def test_filtro_na_classe_base_e_filtro_global(self):
+        filtro = 'public class Porteiro : IAsyncAuthorizationFilter { public Task OnAuthorizationAsync(AuthorizationFilterContext c) { c.Result = new ForbidResult(); } }\n'
+        for extra in ('[ServiceFilter(typeof(Porteiro))] public abstract class Raiz : ControllerBase { }',
+                      'public abstract class Raiz : ControllerBase { } class S { void C() { o.Filters.Add<Porteiro>(); } }'):
+            _, rotas = ler_projeto(self, A=filtro + extra + '\n[Route("x")] public class XController : BaseController { [AllowAnonymous] [HttpGet] public IActionResult V() { return Ok(); } }\npublic class BaseController : Raiz { }')
+            self.assertFalse(rotas['GET /x']['public'], extra)
+
+    def test_atributos_antes_de_rota_com_chaves(self):
+        r = self.rota('[HttpGet("{id}")] public IActionResult Um(int id) { return Ok(); }')
+        self.assertEqual(r['path'], '/api/{loja}/itens/{id}')
+        for attrs in ('[HttpGet("todos"), AllowAnonymous]', '[AllowAnonymous, HttpGet(template: "todos", Name = "T")]', '[HttpGet(Name = "T"), Route("todos")]'):
+            self.assertEqual(self.rota(attrs + ' public IActionResult T() { return Ok(); }')['path'], '/api/{loja}/itens/todos', attrs)
+
+    def test_scan_le_a_pasta_pedida(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in 'ab':
+                os.mkdir(os.path.join(tmp, n))
+                with open(os.path.join(tmp, n, 'X.cs'), 'w', encoding='utf-8') as f:
+                    f.write('[Route("' + n + '")] public class XController : ControllerBase { [HttpGet] public IActionResult V() { return Ok(); } }')
+            antes = routedoc.PROJECTS_PATH, routedoc.CODE_CACHE, snaps.BASE, csharp.CACHE_DIR, sys.argv
+            routedoc.PROJECTS_PATH, routedoc.CODE_CACHE, snaps.BASE = (os.path.join(tmp, x) for x in ('p.json', 'codigo', 'fotos'))
+            try:
+                for n in 'ab':
+                    saida = os.path.join(tmp, n + '.json')
+                    sys.argv = ['routedoc.py', 'scan', '--src', os.path.join(tmp, n), '-o', saida]
+                    routedoc.main()
+                    with open(saida, encoding='utf-8') as f:
+                        self.assertEqual([r['path'] for r in json.load(f)['routes']], ['/' + n])
+                csharp.wait_saved()
+            finally:
+                routedoc.PROJECTS_PATH, routedoc.CODE_CACHE, snaps.BASE, csharp.CACHE_DIR, sys.argv = antes
+
+
 class LeituraGuardadaEmDisco(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -521,6 +789,10 @@ class LeituraGuardadaEmDisco(unittest.TestCase):
     def test_reabre_sem_ler_de_novo(self):
         self.assertEqual(self.reabrir(), (self.antes, []))
 
+    def test_resultado_pronto_nao_e_alterado_por_quem_usa(self):
+        self.antes['routes'].clear()
+        self.assertEqual(len(self.reabrir()[0]['routes']), 44)
+
     def test_le_so_o_que_mudou(self):
         alvo = os.path.join(self.pasta, 'src', 'Loja.Api', 'Controllers', 'ProdutosController.cs')
         with open(alvo, 'a', encoding='utf-8') as f:
@@ -530,14 +802,15 @@ class LeituraGuardadaEmDisco(unittest.TestCase):
     def test_arquivo_estragado_ou_de_outra_versao(self):
         guardado = csharp.disk_path(os.path.abspath(self.pasta))
         for lixo in (b'', b'x' * 200, csharp.disk_key().encode() + b'lixo'):
-            with open(guardado, 'wb') as f:
-                f.write(lixo)
+            for arq in (guardado, guardado + '.res'):
+                with open(arq, 'wb') as f:
+                    f.write(lixo)
             depois, lidos = self.reabrir()
             self.assertEqual(depois, self.antes)
             self.assertTrue(lidos)
 
     def test_projeto_removido_apaga_o_que_foi_guardado(self):
-        self.assertEqual(len(os.listdir(csharp.CACHE_DIR)), 1)
+        self.assertEqual(len(os.listdir(csharp.CACHE_DIR)), 2)
         csharp.forget(self.pasta)
         self.assertEqual(os.listdir(csharp.CACHE_DIR), [])
 

@@ -478,7 +478,7 @@ button.dangerbtn:hover{filter:brightness(1.1);background:var(--alta)}
 /* ---------- cliente HTTP recolhível e rota em telas menores ---------- */
 .client.off{width:44px;min-width:44px}
 .client.off #ctabs{flex-direction:column;height:100%;border:0;padding:0}
-.client .cexp{writing-mode:vertical-rl;transform:rotate(180deg);border:0;background:none;color:var(--muted);height:100%;width:44px;padding:14px 0;font-weight:600;letter-spacing:.03em;border-radius:0}
+.client .cexp{writing-mode:vertical-rl;transform:rotate(180deg);border:0;background:none;color:var(--muted);height:100%;width:100%;padding:14px 0;font-weight:600;letter-spacing:.03em;border-radius:0}
 .client .cexp:hover{color:var(--text);background:var(--panel2,rgba(127,127,127,.08))}
 #ctabs .sp{flex:1}
 #ctabs .ccol{border:0;background:none;color:var(--muted);font-size:18px;padding:0 12px;border-radius:0}

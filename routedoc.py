@@ -668,10 +668,10 @@ def main():
     ap.add_argument('-o', '--out', default='routes.json')
     a = ap.parse_args()
     reg = Registry()
-    if a.src:
-        reg.add(a.src)
+    p = reg.add(a.src) if a.src else reg.get(None)
     if a.cmd == 'scan':
-        p = reg.get(None)
+        if not p:
+            sys.exit('Diga qual projeto ler: --src PASTA')
         with open(a.out, 'w', encoding='utf-8') as f:
             json.dump(p.get(), f, ensure_ascii=False, indent=1)
         print('gerado', a.out)

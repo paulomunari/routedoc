@@ -4,7 +4,7 @@ Cada rota sai no mesmo formato das minimal APIs, e o csharp.py rastreia o fluxo 
 """
 import re
 
-from .minimal import MinimalApi, arg_spans, chain, closing, mask_strings
+from .minimal import MinimalApi, arg_spans, closing, mask_strings
 
 VERBS = ('GET', 'POST', 'PUT', 'DELETE', 'PATCH')
 ENDPOINT_RE = re.compile(r'^(?:FastEndpoints\s*\.\s*)?Endpoint(WithoutRequest|WithMapper|WithMapping)?\s*(?:<(.*)>)?$', re.S)

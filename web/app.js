@@ -513,7 +513,7 @@ function renderRoute() {
     ${r.response ? `<h2>Resposta${r.response.paginated ? ' · paginada' : ''}</h2><div class="card tree">${schemaTree(r.response.schema)}</div>` : `<h2>Resposta</h2><div class="card small muted"><code>${esc(r.returnType)}</code> (resultado genérico)</div>`}
     ${Object.keys(r.tableOps).length ? `<h2>Tabelas</h2><div class="tbl"><table><tr><th>Tabela</th><th>Operação</th><th>Modelo</th><th>Colunas</th></tr>${Object.entries(r.tableOps).map(([t, op]) => { const T = DATA.tables[t]; return `<tr><td>${tlink(t)}</td><td><span class="op ${op}">${op === 'W' ? 'ESCRITA' : 'LEITURA'}</span></td><td class="small">${(T?.models || []).map(m => ylink(m.name)).join(', ') || '<span class="dim">SQL direto</span>'}</td><td class="small muted">${T?.columns?.length || '—'}</td></tr>` }).join('')}</table></div>` : ''}`;
   } else if (RTAB === 'flow') {
-    body = r.flow.length ? `<p class="small muted">Ordem real de execução. Clique numa etapa para ver regras, problemas e código; o link abre o arquivo no VS Code na linha.</p><div class="flow">${r.flow.map((s, k) => {
+    body = r.flow.length ? `<p class="small muted">Ordem real de execução. Clique numa etapa para ver regras, problemas e código; o link abre o arquivo no VS Code na linha.</p>${r.cut ? '<p class="small">⚠️ O fluxo é maior do que o mostrado: podem faltar etapas e tabelas.</p>' : ''}<div class="flow">${r.flow.map((s, k) => {
       const bad = s.issues.filter(i => i.severity !== 'baixa');
       return `<div class="fstep ${k === 0 || bad.length ? 'open' : ''} ${bad.length ? 'bad' : ''}" style="--d:${s.depth};${s.depth ? '' : '--conn:none'}"><div class="box"><div class="hd"><span class="layer L-${s.layer}">${esc(s.layer)}</span><span class="cls">${esc(s.class)}.${esc(s.method)}</span>${bad.map(i => `<span class="dot ${i.severity}" data-tip="${esc(i.title)}"></span>`).join('')}${Object.entries(s.ops).map(([t, op]) => `<span class="chip"><span class="op ${op}">${op}</span>${esc(t)}</span>`).join('')}<span class="via">${s.via !== 'controller' ? esc(s.via) : ''}</span></div>
       <div class="bd"><div class="small" style="margin:6px 0">${loc(s.file, s.line, s.abspath)} · <span class="mono dim">${esc(s.signature)}</span> · ${maplink('k:' + s.class.split(' (')[0])}</div>
@@ -2343,6 +2343,7 @@ Object.assign(EN, {
  "Selecione uma tabela.": "Select a table.",
  "Este projeto não tem informação de tabelas (importado por link).": "This project has no table information (imported by link).",
  "sem modelo mapeado (só SQL)": "no mapped model (SQL only)",
+ "⚠️ O fluxo é maior do que o mostrado: podem faltar etapas e tabelas.": "⚠️ The flow is longer than what is shown: steps and tables may be missing.",
  "Tipo BD": "DB type",
  "filtrar colunas…": "filter columns…",
  "Gravada por": "Written by",
@@ -2783,6 +2784,7 @@ Object.assign(ES, {
  "Selecione uma tabela.": "Selecciona una tabla.",
  "Este projeto não tem informação de tabelas (importado por link).": "Este proyecto no tiene información de tablas (importado por enlace).",
  "sem modelo mapeado (só SQL)": "sin modelo mapeado (solo SQL)",
+ "⚠️ O fluxo é maior do que o mostrado: podem faltar etapas e tabelas.": "⚠️ El flujo es más largo de lo que se muestra: pueden faltar pasos y tablas.",
  "Tipo BD": "Tipo BD",
  "filtrar colunas…": "filtrar columnas…",
  "Gravada por": "Grabada por",
