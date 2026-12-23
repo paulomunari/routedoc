@@ -2,7 +2,7 @@
 
 Documentação viva de APIs, entre o Swagger e o Insomnia. O RouteDoc lê o código da sua API (C#/ASP.NET Core) ou um Swagger/OpenAPI e explica cada rota: o que recebe, por onde passa, quais tabelas lê e grava, o que pode dar errado e como corrigir.
 
-**Página:** https://paulomunari.com.br/routedoc/ · **Baixar:** [RouteDoc.zip](https://github.com/paulomunari/routedoc/releases/latest/download/RouteDoc.zip) (versão 1.2.0, ~1 MB)
+**Página:** https://paulomunari.com.br/routedoc/ · **Baixar:** [RouteDoc.zip](https://github.com/paulomunari/routedoc/releases/latest/download/RouteDoc.zip) (sempre a versão mais recente)
 
 ![Painel do RouteDoc](screenshot.jpg)
 

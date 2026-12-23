@@ -4,14 +4,11 @@ Uso: python tools/gerar_paginas.py
 """
 import json
 import os
-import re
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = 'https://paulomunari.com.br/routedoc/'
 REPO = 'https://github.com/paulomunari/routedoc'
 ZIP = REPO + '/releases/latest/download/RouteDoc.zip'
-with open(os.path.join(RAIZ, 'routedoc.py'), encoding='utf-8') as f:
-    VERSAO = re.search(r"^VERSAO = '([\d.]+)'", f.read(), re.M).group(1)
 SUB = {'pt': '', 'en': 'en/', 'es': 'es/'}  # pasta das capturas de cada idioma
 GA = 'G-0KH0N44Y2N'
 
@@ -31,7 +28,7 @@ T = {
         'menu': 'Abrir menu', 'fecharmenu': 'Fechar menu', 'tema': 'Alternar tema claro e escuro', 'idioma': 'Idioma',
         'h1': 'Sua API explicada, <span class="g">rota por rota</span>',
         'lead': 'O RouteDoc lê o código da sua API e mostra o que cada rota faz, por onde passa, quais tabelas lê e grava, o que pode dar errado e como corrigir. Com cliente HTTP, testes automáticos e comparação de versões.',
-        'dl': 'Baixar grátis', 'dlinfo': f'Versão {VERSAO} · ZIP · ~1 MB · Windows, macOS e Linux (Python 3.10+)',
+        'dl': 'Baixar grátis', 'versao': 'Versão', 'dlinfo': 'ZIP · Windows, macOS e Linux (Python 3.10+)',
         'code': 'Ver código no GitHub',
         'apponly': 'A ferramenta tem interface em português, inglês e espanhol.',
         'galt': 'Galeria', 'gsub': 'Capturas com dados fictícios, da API de exemplo que acompanha o download.',
@@ -82,7 +79,7 @@ T = {
         'menu': 'Open menu', 'fecharmenu': 'Close menu', 'tema': 'Toggle light and dark theme', 'idioma': 'Language',
         'h1': 'Your API explained, <span class="g">route by route</span>',
         'lead': 'RouteDoc reads your API source code and shows what each route does, where it goes, which tables it reads and writes, what can go wrong and how to fix it. With an HTTP client, automated tests and version comparison.',
-        'dl': 'Download free', 'dlinfo': f'Version {VERSAO} · ZIP · ~1 MB · Windows, macOS and Linux (Python 3.10+)',
+        'dl': 'Download free', 'versao': 'Version', 'dlinfo': 'ZIP · Windows, macOS and Linux (Python 3.10+)',
         'code': 'View code on GitHub',
         'apponly': 'The tool itself is available in English, Portuguese and Spanish. The sample API and its code comments are in Portuguese.',
         'galt': 'Gallery', 'gsub': 'Screenshots with fictional data, from the sample API included in the download (its names are in Portuguese).',
@@ -133,7 +130,7 @@ T = {
         'menu': 'Abrir menú', 'fecharmenu': 'Cerrar menú', 'tema': 'Cambiar entre tema claro y oscuro', 'idioma': 'Idioma',
         'h1': 'Tu API explicada, <span class="g">ruta por ruta</span>',
         'lead': 'RouteDoc lee el código de tu API y muestra qué hace cada ruta, por dónde pasa, qué tablas lee y escribe, qué puede fallar y cómo corregirlo. Con cliente HTTP, pruebas automáticas y comparación de versiones.',
-        'dl': 'Descargar gratis', 'dlinfo': f'Versión {VERSAO} · ZIP · ~1 MB · Windows, macOS y Linux (Python 3.10+)',
+        'dl': 'Descargar gratis', 'versao': 'Versión', 'dlinfo': 'ZIP · Windows, macOS y Linux (Python 3.10+)',
         'code': 'Ver código en GitHub',
         'apponly': 'La herramienta está disponible en español, portugués e inglés. La API de ejemplo y los comentarios del código están en portugués.',
         'galt': 'Galería', 'gsub': 'Capturas con datos ficticios, de la API de ejemplo incluida en la descarga (sus nombres están en portugués).',
@@ -322,6 +319,13 @@ if(!c)av.hidden=false;
 $("#cks").onclick=function(){consentir("sim")};$("#ckn").onclick=function(){consentir("nao")};
 $("#ckr").onclick=function(e){e.preventDefault();av.hidden=true;void av.offsetWidth;av.hidden=false};
 $("#ano").textContent=new Date().getFullYear();
+// versão e tamanho vêm da última release; sem resposta, fica só o texto fixo
+(function(){var el=$("#rel"),k="release:routedoc";if(!el)return;
+ function mostra(r){var n=(r.b/1048576).toLocaleString(document.documentElement.lang,{maximumFractionDigits:1});el.textContent=P.t.versao+" "+r.v+" · "+n+" MB · "}
+ try{var g=JSON.parse(sessionStorage.getItem(k));if(g&&g.v)return mostra(g)}catch(e){}
+ fetch("https://api.github.com/repos/paulomunari/routedoc/releases/latest").then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+  var a=d.assets.filter(function(x){return x.name==="RouteDoc.zip"})[0],r={v:d.tag_name.replace(/^v/,""),b:a.size};mostra(r);try{sessionStorage.setItem(k,JSON.stringify(r))}catch(e){}}).catch(function(){});
+})();
 // galeria
 var lb=$("#lb"),lbs=$("#lbs"),lbi=$("#lbi"),G=P.shots,gi=0,z={s:1,x:0,y:0},scrollY0=0;
 var tb=$("#lbt");G.forEach(function(g,j){var im=new Image();im.src=g.src;im.alt=g.alt;im.width=96;im.height=54;im.loading="lazy";im.dataset.j=j;im.onclick=function(){mostrar(j)};tb.appendChild(im)});
@@ -374,7 +378,7 @@ def pagina(lang):
          'primaryImageOfPage': BASE + 'img/og.jpg', 'author': {'@id': 'https://paulomunari.com.br/#pessoa'}},
         {'@type': 'SoftwareApplication', '@id': BASE + '#app', 'name': 'RouteDoc', 'url': BASE, 'description': t['desc'],
          'applicationCategory': 'DeveloperApplication', 'operatingSystem': 'Windows, macOS, Linux',
-         'softwareVersion': VERSAO, 'downloadUrl': ZIP, 'image': BASE + 'img/og.jpg',
+         'downloadUrl': ZIP, 'image': BASE + 'img/og.jpg',
          'screenshot': [BASE + f'img/{SUB[lang]}{s[0]}.jpg' for s in t['shots']], 'license': REPO + '/blob/main/LICENSE.md',
          'isAccessibleForFree': True, 'inLanguage': ['pt-BR', 'en', 'es'],
          'offers': {'@type': 'Offer', 'price': '0', 'priceCurrency': 'BRL'},
@@ -387,7 +391,7 @@ def pagina(lang):
     feats = ''.join(f'<div class="card"><h3>{a}</h3><p>{b}</p></div>' for a, b in t['feats'])
     steps = ''.join(f'<li>{s}</li>' for s in t['steps'])
     sug = {l: [T[l]['sug'], T[l]['sugbtn'], pre + LANGS[l]['dir'], LANGS[l]['html']] for l in LANGS}
-    pdata = {'lang': lang, 'shots': shots, 'sug': sug, 't': {k: t[k] for k in ('menu', 'fecharmenu')}}
+    pdata = {'lang': lang, 'shots': shots, 'sug': sug, 't': {k: t[k] for k in ('menu', 'fecharmenu', 'versao')}}
     n = t['nav']
     return f'''<!DOCTYPE html>
 <html lang="{L['html']}">
@@ -446,7 +450,7 @@ gtag("js",new Date());gtag("config","{GA}",{{anonymize_ip:true}});
   <h1>{t['h1']}</h1>
   <p class="lead">{t['lead']}</p>
   <div class="cta"><a class="btn p" href="{ZIP}" data-ev="baixar_projeto" data-dest="RouteDoc.zip">{t['dl']}</a><a class="btn" href="{REPO}" data-ev="link_projeto" data-dest="github">{t['code']}</a></div>
-  <p class="info">{t['dlinfo']}</p>
+  <p class="info"><span id="rel"></span>{t['dlinfo']}</p>
   <button class="hero" type="button" onclick="abrirGaleria(0)" aria-label="{t['abrir']}{t['shots'][0][1]}"><img class="esc" src="{pre}img/{SUB[lang]}painel.jpg" width="1280" height="720" alt="{t['shots'][0][2]}"><img class="cla" src="{pre}img/{SUB[lang]}painel-claro.jpg" width="1280" height="720" alt="{t['shots'][0][2]}"></button>
 </header>
 <h2 id="recursos">{t['rect']}</h2>
