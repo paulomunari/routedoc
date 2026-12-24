@@ -1879,6 +1879,10 @@ const HELP = {
 /* ---------- novidades, dados e relato (na mesma janela do guia) ----------
    A versão mais nova fica em cima. Ao publicar uma versão, inclua aqui o que mudou para quem usa: é isso que abre o aviso uma vez. */
 const NEWS = [
+  ['1.3.0', '2026-12-23', {
+    pt: ['O botão <b>?</b> reúne o guia, as novidades de cada versão, onde ficam seus dados e como relatar um problema.', 'Depois de atualizar, o RouteDoc mostra uma vez o que mudou.'],
+    en: ['The <b>?</b> button brings together the guide, what is new in each version, where your data is kept and how to report a problem.', 'After an update, RouteDoc shows you once what changed.'],
+    es: ['El botón <b>?</b> reúne la guía, las novedades de cada versión, dónde están tus datos y cómo reportar un problema.', 'Después de actualizar, RouteDoc muestra una vez lo que cambió.'] }],
   ['1.2.0', '2026-12-23', {
     pt: ['Mostra as tabelas usadas direto pelo <code>DbContext</code> do Entity Framework.', 'Lê rotas feitas com FastEndpoints e Wolverine.', 'Abre mais rápido: relê só os arquivos que mudaram desde a última vez.', 'Avisa quando o fluxo é maior do que o mostrado e podem faltar etapas.'],
     en: ['Shows the tables used directly through the Entity Framework <code>DbContext</code>.', 'Reads routes built with FastEndpoints and Wolverine.', 'Opens faster: it only rereads the files that changed since last time.', 'Tells you when a flow is longer than what is shown and steps may be missing.'],

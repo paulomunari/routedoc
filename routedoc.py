@@ -29,7 +29,7 @@ import webbrowser
 if sys.version_info < (3, 10):
     sys.exit('O RouteDoc precisa do Python 3.10 ou mais novo. Baixe em https://www.python.org/downloads/')
 
-VERSAO = '1.2.0'  # único lugar; as páginas mostram a versão da última release
+VERSAO = '1.3.0'  # único lugar; as páginas mostram a versão da última release
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ai  # noqa: E402
