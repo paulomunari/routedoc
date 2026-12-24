@@ -1202,6 +1202,26 @@ class ProtecaoDoServidor(unittest.TestCase):
     def test_uso_normal(self):
         self.assertEqual(self.pedir('/api/projects'), 200)
 
+    def test_novidades_da_versao_atual(self):
+        with open(os.path.join(RAIZ, 'web', 'app.js'), encoding='utf-8') as f:
+            self.assertRegex(f.read(), r"const NEWS = \[\s*\['" + routedoc.VERSAO.replace('.', r'\.') + "'")
+
+    def test_novidades_vistas(self):
+        def app():
+            with urllib.request.urlopen(self.url + '/api/app', timeout=10) as r:
+                return json.loads(r.read())
+        antes = routedoc.SEEN_PATH
+        routedoc.SEEN_PATH = os.path.join(self.tmp.name, 'novo', 'novidades.json')
+        try:
+            self.assertIsNone(app()['vista'])
+            self.assertEqual(self.pedir('/api/app/vista', 'POST', {'Content-Type': 'application/json'}, b'{}'), 200)
+            self.assertEqual(app()['vista'], routedoc.VERSAO)
+            with open(routedoc.SEEN_PATH, 'w', encoding='utf-8') as f:
+                f.write('{estragado')
+            self.assertIsNone(app()['vista'])
+        finally:
+            routedoc.SEEN_PATH = antes
+
     def test_host_estranho(self):
         self.assertEqual(self.pedir('/api/fs', headers={'Host': 'evil.com'}), 403)
 

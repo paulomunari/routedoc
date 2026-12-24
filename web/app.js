@@ -2,7 +2,8 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const md = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
-const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('rd.' + k)) ?? d } catch { return d } }, set: (k, v) => localStorage.setItem('rd.' + k, JSON.stringify(v)) };
+const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('rd.' + k)) ?? d } catch { return d } }, set: (k, v) => { try { localStorage.setItem('rd.' + k, JSON.stringify(v)) } catch { } } };
+const USED = (() => { try { return Object.keys(localStorage).some(k => k.startsWith('rd.')) } catch { return false } })(); // já usava? lido antes de gravar qualquer coisa
 const toast = t => { const e = $('#toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', 2800) };
 const SEV = { alta: 'Alta', media: 'Média', baixa: 'Baixa' }, SEVN = { alta: 0, media: 1, baixa: 2 };
 const STATUS = { alta: '#dc3c3d', media: '#f18a59', baixa: '#7d8aa8' };
@@ -216,7 +217,7 @@ function renderWelcome() {
   <div class="wcards"><div class="wcard" onclick="openProjDlg()"><b>📁 Abrir pasta do código</b><span>Análise completa do C#/ASP.NET Core: fluxo, regras, tabelas e problemas.</span></div>
   <div class="wcard" onclick="openProjDlg();setTimeout(()=>document.querySelector('[data-m=url]').click(),50)"><b>🔗 Colar link da API</b><span>Qualquer linguagem via Swagger/OpenAPI: rotas, modelos e cliente HTTP.</span></div>
   <div class="wcard" onclick="openProjDlg();setTimeout(()=>document.querySelector('[data-m=file]').click(),50)"><b>📄 Enviar arquivo Swagger</b><span>Sem código e sem rede: rotas, tipos, mapa e cliente a partir do swagger.json.</span></div>
-  <div class="wcard try" onclick="openExample(this)"><b>▶ Ver um exemplo pronto</b><span>Abre uma API fictícia de loja para conhecer a ferramenta, sem configurar nada.</span></div></div><p class="small" style="margin-top:18px"><a href="#" onclick="openHelp();return false">? Como usar o RouteDoc</a></p>
+  <div class="wcard try" onclick="openExample(this)"><b>▶ Ver um exemplo pronto</b><span>Abre uma API fictícia de loja para conhecer a ferramenta, sem configurar nada.</span></div></div><p class="small muted dados">Seu código é lido neste computador. Só vai para a internet se você usar o resumo por IA na nuvem. <a href="#" data-ajuda="dados">Onde ficam meus dados</a></p><p class="small"><a href="#" onclick="openHelp();return false">? Como usar o RouteDoc</a></p>
   <div class="wsteps"><div><b>1</b>Escolha a pasta da solução: o RouteDoc lista as APIs dentro dela.</div><div><b>2</b>Ele lê o código e monta rotas, fluxo, tabelas, tipos e problemas.</div><div><b>3</b>Teste as rotas, exporte relatórios e confira dados no banco de teste.</div></div></div>`;
 }
 
@@ -902,7 +903,7 @@ $('#envEdit').onclick = () => {
 
 /* =================== IA (config) =================== */
 const LINK = (u, t) => `<a href="${u}" target="_blank" rel="noopener" translate="no">${t}</a>`;
-const KEYSTEP = 'Copie a chave e cole no campo abaixo. Ela fica só neste computador.';
+const KEYSTEP = 'Copie a chave e cole no campo abaixo. Ela fica salva só neste computador, sem criptografia.';
 const PRESET_INFO = {
   ollama: ['Ollama', 'No seu PC · grátis, sem conta. O código não sai da máquina.', [`Baixe e instale em ${LINK('https://ollama.com/download', 'ollama.com')}.`, 'No terminal, baixe um modelo (cerca de 5 GB):<code class="cmd">ollama pull qwen2.5-coder:7b</code>', 'Clique em <b>Testar conexão</b>. Pede uns 8 GB de memória livre.']],
   lmstudio: ['LM Studio', 'No seu PC · grátis, com janela para escolher modelos.', [`Baixe e instale em ${LINK('https://lmstudio.ai', 'lmstudio.ai')}.`, 'Baixe e carregue um modelo dentro do programa.', 'Na aba Developer, ligue o servidor e clique em <b>Testar conexão</b>.']],
@@ -1875,25 +1876,99 @@ const HELP = {
     ],
   },
 };
-function openHelp() {
-  const H = HELP[LANG] || HELP.pt, dlg = $('#helpDlg');
-  dlg.querySelector('.dlghead h3, #helpTitle').textContent = H.title;
-  $('#helpBody').innerHTML = `<div class="howto" translate="no">${H.secs.map(([t, ps]) => `<section><h4>${t}</h4>${ps.map(p => `<p>${p}</p>`).join('')}</section>`).join('')}</div>`;
+/* ---------- novidades, dados e relato (na mesma janela do guia) ----------
+   A versão mais nova fica em cima. Ao publicar uma versão, inclua aqui o que mudou para quem usa: é isso que abre o aviso uma vez. */
+const NEWS = [
+  ['1.2.0', '2026-12-23', {
+    pt: ['Mostra as tabelas usadas direto pelo <code>DbContext</code> do Entity Framework.', 'Lê rotas feitas com FastEndpoints e Wolverine.', 'Abre mais rápido: relê só os arquivos que mudaram desde a última vez.', 'Avisa quando o fluxo é maior do que o mostrado e podem faltar etapas.'],
+    en: ['Shows the tables used directly through the Entity Framework <code>DbContext</code>.', 'Reads routes built with FastEndpoints and Wolverine.', 'Opens faster: it only rereads the files that changed since last time.', 'Tells you when a flow is longer than what is shown and steps may be missing.'],
+    es: ['Muestra las tablas usadas directamente por el <code>DbContext</code> de Entity Framework.', 'Lee rutas hechas con FastEndpoints y Wolverine.', 'Abre más rápido: solo vuelve a leer los archivos que cambiaron desde la última vez.', 'Avisa cuando el flujo es más largo de lo que se muestra y pueden faltar pasos.'] }],
+  ['1.1.0', '2026-12-18', {
+    pt: ['Lê rotas de minimal API e liga os comandos do MediatR a quem os executa.', 'O cliente HTTP explica em palavras simples por que a API não respondeu.', 'O topo e a barra de testes se ajustam a telas menores, e o menu Exportar não sai mais da tela.'],
+    en: ['Reads minimal API routes and links MediatR commands to their handlers.', 'The HTTP client explains in plain words why the API did not respond.', 'The top bar and the test bar adapt to smaller screens, and the Export menu no longer runs off the screen.'],
+    es: ['Lee rutas de minimal API y conecta los comandos de MediatR con quien los ejecuta.', 'El cliente HTTP explica con palabras simples por qué la API no respondió.', 'La barra superior y la de pruebas se adaptan a pantallas pequeñas, y el menú Exportar ya no se sale de la pantalla.'] }],
+  ['1.0.0', '2026-12-15', {
+    pt: ['Primeira versão: rotas explicadas, mapa, problemas, cliente HTTP, testes e comparação de versões.'],
+    en: ['First version: explained routes, map, issues, HTTP client, tests and version comparison.'],
+    es: ['Primera versión: rutas explicadas, mapa, problemas, cliente HTTP, pruebas y comparación de versiones.'] }],
+];
+const ABOUT = {
+  pt: {
+    btn: 'Ajuda', nav: 'Ir para', use: 'Como usar', news: 'Novidades', data: 'Onde ficam meus dados', report: 'Relatar problema', ver: 'Versão',
+    dataTxt: dir => [
+      `<b>Tudo fica neste computador</b>, sem conta e sem servidor na internet. O RouteDoc só lê o seu código, nunca altera.`,
+      `<b>Na pasta do programa</b>, ${dir}: a lista de projetos (<code>projects.json</code>), as conexões de banco e as chaves de IA (<code>routedoc.config.json</code>) e, em <code>.cache</code>, as leituras, as versões, os roteiros de teste e os resumos da IA.`,
+      `<b>Neste navegador</b>: os ambientes, com os tokens que você preencher, os dados das requisições, as últimas 60 chamadas com as respostas e as suas preferências. Se você limpar os dados do navegador, essa parte some. Se o RouteDoc abrir em outra porta, ela não aparece.`,
+      `<b>Senhas, chaves e tokens ficam em texto simples, sem criptografia.</b> Quem usa este computador consegue ler. Se o projeto tiver uma conexão de teste nos arquivos dele, o RouteDoc pode copiá-la ao abrir, com a senha, para o <code>routedoc.config.json</code>.`,
+      `<b>O que sai daqui</b>: o resumo por IA na nuvem envia o código da rota para o provedor que você escolheu; com IA no seu PC, o código não sai. Links de Swagger (conferidos de tempos em tempos), chamadas do cliente e dos testes e consultas ao banco vão direto para o endereço informado.`,
+      `<b>Para ter uma cópia</b>, feche o RouteDoc e copie a pasta dele inteira. Ela leva as senhas junto, então não compartilhe. O que está no navegador não vai nessa cópia. Ao baixar uma versão nova, substitua os arquivos na mesma pasta para manter tudo.`],
+    reportTxt: a => `Algo não funcionou ou ficou confuso? ${a}. A página recebe só o nome do programa, a versão e o idioma: seu código e seus dados não vão junto.`,
+  },
+  en: {
+    btn: 'Help', nav: 'Go to', use: 'How to use', news: "What's new", data: 'Where my data is stored', report: 'Report a problem', ver: 'Version',
+    dataTxt: dir => [
+      `<b>Everything stays on this computer</b>, with no account and no server on the internet. RouteDoc only reads your code and never changes it.`,
+      `<b>In the program folder</b>, ${dir}: the project list (<code>projects.json</code>), the database connections and AI keys (<code>routedoc.config.json</code>) and, in <code>.cache</code>, saved analyses, versions, test scripts and AI summaries.`,
+      `<b>In this browser</b>: your environments, with any tokens you fill in, request data, the last 60 calls with their responses and your preferences. If you clear the browser data, this part is gone. If RouteDoc opens on another port, it will not show up.`,
+      `<b>Passwords, keys and tokens are stored as plain text, without encryption.</b> Anyone using this computer can read them. If the project has a test connection in its files, RouteDoc may copy it, password included, to <code>routedoc.config.json</code> when you open the project.`,
+      `<b>What leaves this computer</b>: the cloud AI summary sends the route code to the provider you chose; with AI on your own PC, the code stays here. Swagger links (rechecked from time to time), calls from the client and the tests, and database queries go straight to the address you entered.`,
+      `<b>To keep a copy</b>, close RouteDoc and copy its whole folder. Your passwords go with it, so do not share it. What is in the browser is not part of that copy. When you download a new version, replace the files in the same folder to keep everything.`],
+    reportTxt: a => `Something did not work or was confusing? ${a}. The page only receives the program name, version and language: your code and your data are not sent.`,
+  },
+  es: {
+    btn: 'Ayuda', nav: 'Ir a', use: 'Cómo usar', news: 'Novedades', data: 'Dónde quedan mis datos', report: 'Reportar un problema', ver: 'Versión',
+    dataTxt: dir => [
+      `<b>Todo queda en esta computadora</b>, sin cuenta y sin servidor en internet. RouteDoc solo lee tu código, nunca lo cambia.`,
+      `<b>En la carpeta del programa</b>, ${dir}: la lista de proyectos (<code>projects.json</code>), las conexiones a bases de datos y las claves de IA (<code>routedoc.config.json</code>) y, en <code>.cache</code>, las lecturas, las versiones, los guiones de prueba y los resúmenes de la IA.`,
+      `<b>En este navegador</b>: los entornos, con los tokens que completes, los datos de las solicitudes, las últimas 60 llamadas con sus respuestas y tus preferencias. Si borras los datos del navegador, esta parte se pierde. Si RouteDoc se abre en otro puerto, no aparece.`,
+      `<b>Las contraseñas, claves y tokens quedan en texto simple, sin cifrar.</b> Quien use esta computadora puede leerlos. Si el proyecto tiene una conexión de prueba en sus archivos, RouteDoc puede copiarla al abrirlo, con la contraseña, a <code>routedoc.config.json</code>.`,
+      `<b>Lo que sale de aquí</b>: el resumen por IA en la nube envía el código de la ruta al proveedor que elegiste; con IA en tu PC, el código no sale. Los enlaces de Swagger (revisados cada cierto tiempo), las llamadas del cliente y de las pruebas y las consultas a la base van directo a la dirección que indicaste.`,
+      `<b>Para tener una copia</b>, cierra RouteDoc y copia su carpeta completa. Lleva también las contraseñas, así que no la compartas. Lo que está en el navegador no va en esa copia. Al descargar una versión nueva, reemplaza los archivos en la misma carpeta para conservar todo.`],
+    reportTxt: a => `¿Algo no funcionó o fue confuso? ${a}. La página solo recibe el nombre del programa, la versión y el idioma: tu código y tus datos no se envían.`,
+  },
+};
+const HL = HELP[LANG] ? LANG : 'pt', AB = ABOUT[HL];
+let APP = {}; // versão, pasta do programa e novidades já vistas (vem do routedoc.py)
+const newsHtml = () => NEWS.map(([v, d, t]) => `<p class="nver"><b>${AB.ver} ${v}</b> <time datetime="${d}">${new Date(d + 'T12:00').toLocaleDateString(document.documentElement.lang, { dateStyle: 'medium' })}</time></p><ul>${t[HL].map(x => `<li>${x}</li>`).join('')}</ul>`).join('');
+function newsSeen() { if (!APP.versao) return; APP.vista = APP.versao; LS.set('novidade', APP.versao); postJson('/api/app/vista', {}).catch(() => { }) }
+function openHelp(part) {
+  const H = HELP[HL], dlg = $('#helpDlg'), only = part === 'so-novidades';
+  const url = `https://paulomunari.com.br/relatar/?projeto=routedoc${APP.versao ? '&versao=' + encodeURIComponent(APP.versao) : ''}&lang=${HL}`;
+  const sec = (id, t, body) => `<section${id ? ` id="aj-${id}"` : ''}><h4 tabindex="-1">${t}</h4>${body}</section>`, ps = a => a.map(p => `<p>${p}</p>`).join('');
+  $('#helpTitle').textContent = only ? AB.news : AB.btn;
+  $('#helpBody').innerHTML = `<div translate="no">${only ? '' : `<div class="helpnav" role="navigation" aria-label="${AB.nav}">${[['uso', AB.use], ['novidades', AB.news], ['dados', AB.data], ['relatar', AB.report]].map(([k, t]) => `<button type="button" data-ir="${k}">${t}</button>`).join('')}</div>`}
+    <div class="howto">${only ? sec('', 'RouteDoc', newsHtml()) : H.secs.map(([t, p], i) => sec(i ? '' : 'uso', t, ps(p))).join('') + sec('novidades', AB.news, newsHtml())
+    + sec('dados', AB.data, ps(AB.dataTxt(APP.pasta ? `<code class="pasta">${esc(APP.pasta)}</code>` : '<code>RouteDoc</code>'))) + sec('relatar', AB.report, `<p>${AB.reportTxt(`<a href="${esc(url)}" target="_blank" rel="noopener">${AB.report}</a>`)}</p>`)}</div></div>`;
+  const ir = k => { const h = $(`#aj-${k} h4`); h.parentElement.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true }) };
+  dlg.querySelectorAll('[data-ir]').forEach(b => b.onclick = () => ir(b.dataset.ir));
   $('#helpOk').textContent = H.ok; $('#helpAutoTxt').textContent = H.auto;
+  $('#helpAutoL').style.visibility = only ? 'hidden' : '';
   $('#helpAuto').checked = LS.get('helpAuto', true);
   if (!dlg.open) dlg.showModal();
-  LS.set('helpSeen', true);
+  dlg.querySelector('.dlgbody').scrollTop = 0;
+  if (only) $('#helpOk').focus(); else { LS.set('helpSeen', true); if (typeof part === 'string') ir(part) }
+  newsSeen();
 }
-$('#helpBtn').onclick = openHelp;
+$('#helpBtn').title = AB.btn + ' (?)'; $('#helpBtn').setAttribute('aria-label', AB.btn);
+$('#helpBtn').onclick = () => openHelp();
+document.addEventListener('click', e => { const a = e.target.closest('[data-ajuda]'); if (a) { e.preventDefault(); openHelp(a.dataset.ajuda) } });
 $('#helpOk').onclick = () => $('#helpDlg').close();
 $('#helpAuto').onchange = e => LS.set('helpAuto', e.target.checked);
 document.addEventListener('keydown', e => {
   if (e.key === '?' && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '') && !document.activeElement?.isContentEditable && !document.querySelector('dialog[open]')) { e.preventDefault(); openHelp() }
 });
-// primeira visita: abre o guia sozinho (pode desligar no próprio guia)
-setTimeout(() => { if (!LS.get('helpSeen', false) && LS.get('helpAuto', true) && !document.querySelector('dialog[open]')) openHelp() }, 900);
-Object.assign(EN, { 'Roteiro para CI': 'Script for CI', 'rodar com: python routedoc.py test': 'run with: python routedoc.py test', '? Como usar o RouteDoc': '? How to use RouteDoc', 'Como usar (?)': 'How to use (?)' });
-Object.assign(ES, { 'Roteiro para CI': 'Guion para CI', 'rodar com: python routedoc.py test': 'ejecutar con: python routedoc.py test', '? Como usar o RouteDoc': '? Cómo usar RouteDoc', 'Como usar (?)': 'Cómo usar (?)' });
+// ao abrir: o guia para quem chega; as novidades, uma vez, para quem já usava (mesmo sem nada marcado ainda)
+(async () => {
+  try { const r = await fetch('/api/app'); if (r.ok) APP = await r.json() } catch { }
+  const used = USED || APP.usado, seen = APP.versao && [APP.vista, LS.get('novidade', null)].includes(APP.versao);
+  if (!used) newsSeen();
+  await new Promise(r => setTimeout(r, 900));
+  if (document.querySelector('dialog[open]')) return;
+  if (used && !seen && NEWS[0][0] === APP.versao) { if (!NOTIPS) openHelp('so-novidades') }
+  else if (!APP.vista && !LS.get('helpSeen', false) && LS.get('helpAuto', true) || !used) openHelp();
+})();
+Object.assign(EN, { 'Roteiro para CI': 'Script for CI', 'rodar com: python routedoc.py test': 'run with: python routedoc.py test', '? Como usar o RouteDoc': '? How to use RouteDoc', 'Seu código é lido neste computador. Só vai para a internet se você usar o resumo por IA na nuvem.': 'Your code is read on this computer. It only goes to the internet if you use the cloud AI summary.', 'Onde ficam meus dados': 'Where my data is stored', 'Neste computador, a senha fica salva sem criptografia em': 'On this computer, the password is stored without encryption in' });
+Object.assign(ES, { 'Roteiro para CI': 'Guion para CI', 'rodar com: python routedoc.py test': 'ejecutar con: python routedoc.py test', '? Como usar o RouteDoc': '? Cómo usar RouteDoc', 'Seu código é lido neste computador. Só vai para a internet se você usar o resumo por IA na nuvem.': 'Tu código se lee en esta computadora. Solo va a internet si usas el resumen por IA en la nube.', 'Onde ficam meus dados': 'Dónde quedan mis datos', 'Neste computador, a senha fica salva sem criptografia em': 'En esta computadora, la contraseña queda guardada sin cifrar en' });
 
 // Nomes e explicações dos problemas em inglês e espanhol (o analisador gera em português).
 const RULE_TX = {
@@ -1999,7 +2074,7 @@ Object.assign(EN, {
  "Na aba Developer, ligue o servidor e clique em": "In the Developer tab, start the server and click",
  "Crie uma conta e gere a chave em": "Create an account and generate the key at",
  "Entre com a conta Google e gere a chave em": "Sign in with your Google account and generate the key at",
- "Copie a chave e cole no campo abaixo. Ela fica só neste computador.": "Copy the key and paste it in the field below. It stays only on this computer.",
+ "Copie a chave e cole no campo abaixo. Ela fica salva só neste computador, sem criptografia.": "Copy the key and paste it in the field below. It is stored only on this computer, without encryption.",
  "e escolha um modelo que termina em “:free”.": "and choose a model ending in “:free”.",
  "chave salva (deixe em branco para manter)": "key saved (leave blank to keep it)",
  "cole a chave aqui": "paste the key here",
@@ -2117,7 +2192,7 @@ Object.assign(ES, {
  "Na aba Developer, ligue o servidor e clique em": "En la pestaña Developer, inicia el servidor y haz clic en",
  "Crie uma conta e gere a chave em": "Crea una cuenta y genera la clave en",
  "Entre com a conta Google e gere a chave em": "Entra con tu cuenta de Google y genera la clave en",
- "Copie a chave e cole no campo abaixo. Ela fica só neste computador.": "Copia la clave y pégala en el campo de abajo. Se queda solo en esta computadora.",
+ "Copie a chave e cole no campo abaixo. Ela fica salva só neste computador, sem criptografia.": "Copia la clave y pégala en el campo de abajo. Queda guardada solo en esta computadora, sin cifrar.",
  "e escolha um modelo que termina em “:free”.": "y elige un modelo que termine en “:free”.",
  "chave salva (deixe em branco para manter)": "clave guardada (déjala en blanco para mantenerla)",
  "cole a chave aqui": "pega la clave aquí",

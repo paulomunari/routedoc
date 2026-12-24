@@ -37,6 +37,7 @@ import db  # noqa: E402
 import snaps  # noqa: E402
 
 PROJECTS_PATH = os.path.join(HERE, 'projects.json')
+SEEN_PATH = os.path.join(HERE, '.cache', 'novidades.json')  # aqui e não no navegador, que esquece se a porta mudar
 SKIP = ('bin', 'obj', 'node_modules', '.git', '.vs', 'wwwroot')
 
 
@@ -294,6 +295,7 @@ class Registry:
     def __init__(self):
         self.projects = {}
         self.lock = threading.Lock()
+        self.used_before = os.path.exists(PROJECTS_PATH) or os.path.exists(ai.CFG_PATH)  # antes de gravar qualquer coisa
         if os.path.exists(PROJECTS_PATH):
             with open(PROJECTS_PATH, encoding='utf-8') as f:
                 for p in json.load(f):
@@ -359,6 +361,25 @@ def why_failed(e):
     if 'unknown url type' in text or 'no host given' in text:
         return 'url'
     return 'other'
+
+
+def news_seen():
+    """Versão das últimas novidades já vistas, ou None."""
+    try:
+        with open(SEEN_PATH, encoding='utf-8') as f:
+            return json.load(f).get('versao')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def mark_news_seen():
+    try:
+        os.makedirs(os.path.dirname(SEEN_PATH), exist_ok=True)
+        with open(SEEN_PATH, 'w', encoding='utf-8') as f:
+            json.dump({'versao': VERSAO}, f)
+        return True
+    except OSError:
+        return False
 
 
 def list_dir(path):
@@ -491,6 +512,8 @@ def make_handler(reg):
                 return
             if path == '/api/projects':
                 return self._json([p.info() for p in reg.projects.values()])
+            if path == '/api/app':
+                return self._json({'versao': VERSAO, 'pasta': HERE, 'vista': news_seen(), 'usado': reg.used_before})
             if path == '/api/fs':
                 return self._json(list_dir(self._q().get('path', '')))
             if path == '/api/snaps':
@@ -550,6 +573,8 @@ def make_handler(reg):
             except ValueError:
                 return self._json({'error': 'JSON inválido'}, 400)
             path = urllib.parse.urlparse(self.path).path
+            if path == '/api/app/vista':
+                return self._json({'ok': mark_news_seen()})
             if path == '/api/snaps/name':
                 return self._json(snaps.name_snap(req.get('p', ''), req.get('id', ''), req.get('name', '')))
             if path == '/api/suites':

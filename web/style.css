@@ -497,6 +497,15 @@ button.dangerbtn:hover{filter:brightness(1.1);background:var(--alta)}
 .howto p b{color:var(--text)}
 .howto kbd{font:600 11.5px var(--mono,Consolas,monospace);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;background:var(--bg);color:var(--text)}
 #helpBtn{font-weight:700}
+.helpnav{position:sticky;top:-14px;z-index:1;display:flex;flex-wrap:wrap;gap:6px;margin:-14px -20px 14px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.howto section{scroll-margin-top:62px}.howto h4:focus{outline:0}
+.howto ul{margin:4px 0 0;padding-left:18px;font-size:13.5px;line-height:1.55;color:var(--muted)}
+.howto time{font-size:12px;color:var(--dim);margin-left:4px}.howto .nver{margin-top:12px}.howto h4+.nver{margin-top:5px}
+.howto .pasta{overflow-wrap:anywhere}
+.dados{line-height:1.5}.dados a{white-space:nowrap}
+@media (max-width:860px),(pointer:coarse){#helpBtn,#helpDlg .dlgx{min-width:40px;height:40px}#helpDlg .helpnav button,#helpOk{min-height:40px}}
+@media (max-width:420px){.projsel select{max-width:150px}}
+@media (max-width:560px){.welcome{padding:24px 16px;min-width:0}.wsteps{grid-template-columns:1fr}.helpnav{display:grid;grid-template-columns:1fr 1fr}.helpnav button{white-space:normal;height:auto;line-height:1.25}.howto section{scroll-margin-top:112px}}
 
 /* ajuda de uso, leitura online e configuração de IA */
 .viewtip{display:flex;align-items:center;gap:10px;padding:8px 18px;font-size:13px;background:var(--panel2);border-bottom:1px solid var(--line)}

@@ -62,7 +62,7 @@ T = {
             ('Qual é a diferença para o Swagger?', 'O Swagger descreve a entrada e a saída. O RouteDoc mostra também o que acontece entre uma e outra: regras, consultas, tabelas e possíveis problemas. Se você já tem um Swagger, ele pode ser o ponto de partida.'),
             ('É gratuito?', 'Sim. Pessoas e empresas podem usar e modificar de graça, inclusive no trabalho; só não é permitido vender nem redistribuir. O código está no GitHub e não é preciso criar conta.'),
         ],
-        'privacy': 'Tudo roda no seu computador: o código e as senhas do banco não saem da sua máquina.',
+        'privacy': 'O RouteDoc roda no seu computador e guarda projetos, senhas e histórico só nele, na pasta do programa e no navegador. O código só vai para a internet se você usar o resumo por IA na nuvem.',
         'lic': 'Licença PolyForm Internal Use', 'tm': 'Termos de uso', 'tmu': 'https://paulomunari.com.br/termos/', 'issue': 'Relatar problema', 'ck': 'cookies',
         'ckt': 'Uso o Google Analytics só para saber quantas pessoas visitam e quais projetos chamam a atenção. Nada de anúncios.',
         'cka': 'Aviso de cookies', 'ckn': 'Recusar', 'cks': 'Aceitar',
@@ -113,7 +113,7 @@ T = {
             ('How is it different from Swagger?', 'Swagger describes the input and the output. RouteDoc also shows what happens in between: rules, queries, tables and possible issues. If you already have a Swagger file, you can start from it.'),
             ('Is it free?', 'Yes. People and companies can use and modify it for free, also at work; selling or redistributing it is not allowed. The code is on GitHub and there is no sign-up.'),
         ],
-        'privacy': 'Everything runs on your computer: your code and database passwords never leave your machine.',
+        'privacy': 'RouteDoc runs on your computer and keeps projects, passwords and history only there, in the program folder and in the browser. Your code only goes to the internet if you use the cloud AI summary.',
         'lic': 'PolyForm Internal Use license', 'tm': 'Terms of use', 'tmu': 'https://paulomunari.com.br/termos/en/', 'issue': 'Report an issue', 'ck': 'cookies',
         'ckt': 'I use Google Analytics only to know how many people visit and which projects get attention. No ads.',
         'cka': 'Cookie notice', 'ckn': 'Decline', 'cks': 'Accept',
@@ -164,7 +164,7 @@ T = {
             ('¿En qué se diferencia de Swagger?', 'Swagger describe la entrada y la salida. RouteDoc muestra también lo que pasa entre una y otra: reglas, consultas, tablas y posibles problemas. Si ya tienes un Swagger, puedes partir de él.'),
             ('¿Es gratis?', 'Sí. Personas y empresas pueden usarlo y modificarlo gratis, también en el trabajo; no se permite venderlo ni redistribuirlo. El código está en GitHub y no hace falta crear una cuenta.'),
         ],
-        'privacy': 'Todo se ejecuta en tu computadora: tu código y las contraseñas de la base nunca salen de tu máquina.',
+        'privacy': 'RouteDoc se ejecuta en tu computadora y guarda proyectos, contraseñas e historial solo en ella, en la carpeta del programa y en el navegador. Tu código solo va a internet si usas el resumen por IA en la nube.',
         'lic': 'Licencia PolyForm Internal Use', 'tm': 'Términos de uso', 'tmu': 'https://paulomunari.com.br/termos/es/', 'issue': 'Reportar un problema', 'ck': 'cookies',
         'ckt': 'Uso Google Analytics solo para saber cuántas personas visitan y qué proyectos llaman la atención. Sin anuncios.',
         'cka': 'Aviso de cookies', 'ckn': 'Rechazar', 'cks': 'Aceptar',
@@ -472,7 +472,7 @@ gtag("js",new Date());gtag("config","{GA}",{{anonymize_ip:true}});
   <a href="https://paulomunari.com.br/">paulomunari.com.br</a>
   <a href="mailto:contato@paulomunari.com.br">contato@paulomunari.com.br</a>
   <a href="https://www.linkedin.com/in/paulomunari" rel="me">LinkedIn</a>
-  <a href="{REPO}/issues" data-ev="link_projeto" data-dest="issues">{t['issue']}</a>
+  <a href="https://paulomunari.com.br/relatar/?projeto=routedoc&amp;lang={lang}" data-ev="link_projeto" data-dest="relatar">{t['issue']}</a>
   <a href="#" id="ckr">{t['ck']}</a>
 </div></footer>
 <div id="avisoLgpd" role="region" aria-label="{t['cka']}" hidden><p>{t['ckt']}</p><div><button type="button" id="ckn">{t['ckn']}</button><button type="button" class="p" id="cks">{t['cks']}</button></div></div>

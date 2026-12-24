@@ -23,7 +23,7 @@
     <button data-v="versions">Versões</button>
   </nav>
   <span class="sp"></span>
-  <button class="ghost icon" id="helpBtn" title="Como usar (?)" aria-label="Como usar">?</button>
+  <button class="ghost icon" id="helpBtn" translate="no" title="Ajuda (?)" aria-label="Ajuda" aria-haspopup="dialog">?</button>
   <button class="ghost icon" id="moreBtn" title="Mais opções">⋯</button>
   <div class="htools" id="htools">
   <span class="meta" id="meta"></span>
@@ -61,6 +61,7 @@
     <div id="projDocs"></div>
   </div>
   <div class="row"><label style="width:60px">Nome</label><input id="projName" style="flex:1" placeholder="(automático)"></div>
+  <p class="small muted dados">Seu código é lido neste computador. Só vai para a internet se você usar o resumo por IA na nuvem. <a href="#" data-ajuda="dados">Onde ficam meus dados</a></p>
   <div class="small" id="projErr" style="color:var(--alta)"></div>
   <div class="row end"><button id="projRemove" class="ghost" style="margin-right:auto">Remover projeto atual</button><button id="projCancel">Cancelar</button><button class="primary" id="projOk">Abrir</button></div>
 </dialog>
@@ -85,7 +86,7 @@
 <dialog id="helpDlg" class="wide">
   <h3 id="helpTitle">Como usar o RouteDoc</h3>
   <div id="helpBody"></div>
-  <div class="row end"><label class="small muted" style="margin-right:auto"><input type="checkbox" id="helpAuto"> <span id="helpAutoTxt">mostrar ao abrir</span></label><button class="primary" id="helpOk">Entendi</button></div>
+  <div class="row end"><label class="small muted" id="helpAutoL" style="margin-right:auto"><input type="checkbox" id="helpAuto"> <span id="helpAutoTxt">mostrar ao abrir</span></label><button class="primary" id="helpOk">Entendi</button></div>
 </dialog>
 <dialog id="aiDlg" class="wide">
   <h3>Resumo por IA</h3>
@@ -111,6 +112,7 @@
     <label>Senha<input id="dbPass" type="password" placeholder="(mantida se vazio)"></label>
     <label>Máx. linhas<input id="dbMax" type="number" value="200"></label>
   </div>
+  <p class="small muted dados">Neste computador, a senha fica salva sem criptografia em <code>routedoc.config.json</code>.</p>
   <div id="dbDriver" class="small"></div>
   <div id="dbMsg" class="small" style="margin-top:6px"></div>
   <div class="row end"><button id="dbRemove" class="ghost" style="margin-right:auto">Remover conexão</button><button id="dbTest">Testar</button><button id="dbCancel">Fechar</button><button class="primary" id="dbSave">Salvar</button></div>
